@@ -8,6 +8,8 @@ const Model = require('../src/model.js');
 const Attack = require('../src/attack.js');
 const Session = require('../src/session.js');
 const Export = require('../src/export.js');
+const History = require('../src/history.js');
+const Cases = require('../src/test-cases.js');
 const Templates = require('../data/templates.js');
 const catalog = Attack.normalize(JSON.parse(gunzipSync(fs.readFileSync(path.join(__dirname, '../data/enterprise-attack.json.gz')))));
 
@@ -118,4 +120,85 @@ test('импорт официального STIX хранит отзыв и сс
   assert.deepEqual(Attack.search(next, 'T1059.002')[0].tactics, ['TA0002']);
   assert.equal(Attack.search(next, 'T1059.001').length, 0);
   assert.equal(Attack.search(next, 'T1059.001', '', true).length, 1);
+});
+
+test('история объединяет ввод и отменяет структурное изменение целиком', () => {
+  const p = graph();
+  const before = structuredClone(p);
+  const history = History.create(p);
+  const field = {};
+  p.title = 'Провер';
+  history.record(p, field);
+  p.title = 'Проверка условий';
+  history.record(p, field);
+  history.endGroup();
+  const deleted = p.nodes.pop();
+  p.nodes[0].edges = p.nodes[0].edges.filter(edge => edge.target !== deleted.id);
+  history.record(p);
+  const restored = history.undo();
+  assert.equal(restored.title, 'Проверка условий');
+  assert.deepEqual(restored.nodes, before.nodes);
+  assert.deepEqual(history.undo(), before);
+  assert.equal(history.redo().title, 'Проверка условий');
+  history.record({ ...before, title: 'Другая версия' });
+  assert.equal(history.canRedo, false);
+});
+
+test('тесты маршрута сравнивают итог и показывают покрытие ветвей', () => {
+  const p = graph();
+  const [node, normal, exception] = p.nodes;
+  const first = { id: 'unexpected', name: 'Эскалация', expected: exception.id, answers: [{ node: node.id, selected: ['one', 'two'] }] };
+  const second = { id: 'fallback', name: 'Завершение', expected: normal.id, answers: [{ node: node.id, selected: ['one'] }] };
+  p.tests.push(first, second);
+  const result = Cases.suite(p);
+  assert.deepEqual(result.results.map(item => item.passed), [true, true]);
+  assert.equal(result.covered, 2);
+  assert.equal(result.total, 2);
+  node.edges[1].target = normal.id;
+  assert.equal(Cases.suite(p).results[0].passed, false);
+  assert.equal(Cases.run(p, { answers: [] }).kind, 'pending');
+  assert.match(Cases.run(p, { answers: [{ node: node.id, selected: ['removed'] }] }).message, /не соответствует/);
+});
+
+test('поля проверяются, сохраняются в сессии и переносятся в отчёт с ролью', () => {
+  const p = graph();
+  const node = p.nodes[0];
+  p.customRoles.push({ id: 'forensics', label: 'Дежурный криминалист' });
+  node.role = 'forensics';
+  node.fields.push({ id: 'count', label: 'Число событий', type: 'number', required: true, choices: [] });
+  node.fields.push({ id: 'day', label: 'Дата', type: 'date', required: true, choices: [] });
+  const session = Session.start(p, 'fields-sha');
+  session.stages[0].answers = ['one'];
+  assert.throws(() => Session.advance(session, p), /Число событий/);
+  session.stages[0].fields = { count: '1e2', day: '2026-02-31' };
+  assert.throws(() => Session.advance(session, p), /Дата/);
+  session.stages[0].fields.day = '2026-03-01';
+  Session.advance(session, p);
+  const restored = Session.restore(JSON.parse(JSON.stringify(session)), p, 'fields-sha');
+  assert.deepEqual(restored, session);
+  const report = Session.report(restored, p, '20.1');
+  assert.equal(report.steps[0].role, 'Дежурный криминалист');
+  assert.deepEqual(report.steps[0].fields.map(item => item.value), ['1e2', '2026-03-01']);
+  const legacy = JSON.parse(JSON.stringify(Session.start(graph(), 'legacy')));
+  delete legacy.stages[0].fields;
+  const legacyGraph = graph();
+  legacy.stages[0].node = legacyGraph.start;
+  assert.deepEqual(Session.restore(legacy, legacyGraph, 'legacy').stages[0].fields, {});
+});
+
+test('описания тестов сохраняются в HTML, а идентификатор сценария остаётся прежним', async () => {
+  const p = graph();
+  const assets = { css: '', script: '' };
+  const data = html => JSON.parse(html.match(/id="playnarium-data">([^<]+)<\/script>/)[1]);
+  const legacy = JSON.parse(JSON.stringify(p));
+  delete legacy.customRoles;
+  delete legacy.tests;
+  legacy.nodes.forEach(node => { delete node.fields; });
+  const identity = { ...legacy, nodes: legacy.nodes.map(({ x, y, ...node }) => node) };
+  const expected = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(identity)))).toString('hex');
+  assert.equal(data(await Export.make(legacy, catalog, assets)).fingerprint, expected);
+  p.tests.push({ id: 'test1', name: 'Проверка', expected: p.nodes[1].id, answers: [] });
+  const html = await Export.make(p, catalog, assets);
+  assert.equal(data(html).fingerprint, expected);
+  assert.deepEqual(Export.importProject(html), p);
 });

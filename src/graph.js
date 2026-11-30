@@ -52,10 +52,22 @@
       draw();
     }
 
-    function fit() {
-      position.zoom = clampZoom(Math.min(1, viewport.clientWidth / canvas.offsetWidth));
-      position.x = 0;
-      position.y = 0;
+    function fit(boxes) {
+      const items = boxes ? [...boxes.values()] : [];
+      if (items.length) {
+        const left = Math.min(...items.map(box => box.x));
+        const top = Math.min(...items.map(box => box.y));
+        const right = Math.max(...items.map(box => box.x + box.width));
+        const bottom = Math.max(...items.map(box => box.y + box.height));
+        position.zoom = clampZoom(Math.min(1, (viewport.clientWidth - 48) / (right - left),
+          (viewport.clientHeight - 48) / (bottom - top)));
+        position.x = 24 - left * position.zoom;
+        position.y = 24 - top * position.zoom;
+      } else {
+        position.zoom = clampZoom(Math.min(1, viewport.clientWidth / canvas.offsetWidth));
+        position.x = 0;
+        position.y = 0;
+      }
       draw();
     }
 
@@ -81,7 +93,7 @@
 
     viewport.addEventListener('pointerdown', event => {
       if (drag || !event.isPrimary || (event.button !== 0 && event.button !== 1)) return;
-      if (event.button === 0 && event.target.closest('button')) return;
+      if (event.button === 0 && event.target.closest('button, .wire-hit')) return;
       event.preventDefault();
       viewport.focus({ preventScroll: true });
       viewport.setPointerCapture(event.pointerId);
@@ -181,7 +193,7 @@
     };
   }
 
-  function draw(layer, nodes, boxes, stateFor, colors) {
+  function draw(layer, nodes, boxes, stateFor, colors, controls) {
     const defs = svg('defs');
     for (const [name, fill] of Object.entries(colors)) {
       const marker = svg('marker', { id: 'arrow-' + name, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
@@ -190,27 +202,43 @@
     }
     const lines = [];
     const labels = [];
+    const hits = [];
     for (const node of nodes) {
       node.edges.forEach((edge, index) => {
         const target = boxes.get(edge.target);
-        if (!target) return;
-        const state = stateFor(node, edge) || 'idle';
+        if (!target || (controls?.visible && !controls.visible(node, edge))) return;
+        const state = stateFor(node, edge, index) || 'idle';
         const { path, x, y } = connection(boxes.get(node.id), target, index, node.edges.length);
-        const line = svg('path', { d: path, class: 'wire ' + state, 'marker-end': 'url(#arrow-' + state + ')' });
+        const line = svg('path', { d: path, class: 'wire ' + state, 'aria-hidden': 'true', 'marker-end': 'url(#arrow-' + state + ')' });
         if (edge.loopReason) line.setAttribute('stroke-dasharray', '6 5');
         lines.push(line);
         const caption = edgeLabel(node, edge);
+        if (controls?.select) {
+          const title = 'Переход из «' + (node.title || 'Без названия') + '» в «' + controls.title(edge.target) + '»'
+            + (caption ? ' · ' + caption : '');
+          const hit = svg('path', { d: path, class: 'wire-hit', tabindex: '0', role: 'button',
+            'aria-label': title, 'aria-pressed': state === 'editing' ? 'true' : 'false', 'data-node-id': node.id, 'data-edge-index': index });
+          hit.append(svg('title'));
+          hit.firstChild.textContent = title;
+          hit.addEventListener('click', () => controls.select(node, index));
+          hit.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            controls.select(node, index);
+          });
+          hits.push(hit);
+        }
         if (caption) {
-          const label = svg('text', { x, y, class: 'wire-label ' + state, 'text-anchor': 'middle' });
+          const label = svg('text', { x, y, class: 'wire-label ' + state, 'aria-hidden': 'true', 'text-anchor': 'middle' });
           label.textContent = caption.length > 25 ? caption.slice(0, 24) + '…' : caption;
           labels.push(label);
         }
       });
     }
-    layer.replaceChildren(defs, ...lines, ...labels);
+    layer.replaceChildren(defs, ...lines, ...labels, ...hits);
   }
 
-  function card(element, node, isStart, indicator = '') {
+  function card(element, node, isStart, footer = Model.roles[node.role]) {
     element.classList.add('graph-card');
     element.dataset.nodeId = node.id;
     element.style.left = node.x + 'px';
@@ -218,7 +246,7 @@
     element.append(el('small', {}, el('span', { class: 'dot ' + kindClass[node.type], 'aria-hidden': 'true' }),
       Model.kinds[node.type], isStart && el('b', {}, 'Старт')),
     el('strong', {}, node.title || 'Без названия'),
-    el('span', { class: 'node-footer' }, indicator || Model.roles[node.role]));
+    el('span', { class: 'node-footer' }, footer));
     return element;
   }
 
@@ -226,7 +254,7 @@
     let close;
     function open(origin, point) {
       close?.();
-      const actions = actionsFor(origin.dataset.nodeId || '', point);
+      const actions = actionsFor(origin.dataset.nodeId || '', point, origin.dataset.edgeIndex == null ? null : Number(origin.dataset.edgeIndex));
       if (!actions.length) return;
 
       const scope = new AbortController();
@@ -276,12 +304,12 @@
 
     viewport.addEventListener('contextmenu', event => {
       event.preventDefault();
-      open(event.target.closest('.graph-card') || viewport, event.button === 2 ? { x: event.clientX, y: event.clientY } : null);
+      open(event.target.closest('.graph-card, .wire-hit') || viewport, event.button === 2 ? { x: event.clientX, y: event.clientY } : null);
     });
     viewport.addEventListener('keydown', event => {
       if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
       event.preventDefault();
-      open(event.target.closest('.graph-card') || viewport, null);
+      open(event.target.closest('.graph-card, .wire-hit') || viewport, null);
     });
   }
 

@@ -5,6 +5,7 @@
   const dialog = document.querySelector('#dialog');
   const flash = document.querySelector('#flash');
   const draftKey = 'playnarium-editor:draft@1';
+  const panelsKey = 'playnarium-editor:panels@1';
   const catalogKey = 'playnarium-editor:attack@1';
   const filesLimit = 100 * 1024 * 1024;
   const assets = JSON.parse(document.querySelector('#runner-assets').textContent);
@@ -12,6 +13,8 @@
   const { kindClass } = Graph;
   let catalog = builtin;
   let p = Model.fresh();
+  let history = EditorHistory.create(p);
+  const panels = { blocks: true, properties: true };
   let savedDraft = null;
   let selected = '';
   let view = 'editor';
@@ -20,6 +23,10 @@
   let canvas = null;
   const cards = new Map();
   let nodeList = null;
+  let nodeResults = null;
+  let nodeCount;
+  let workspace;
+  let search = '';
   let inspector = null;
   let heading = null;
   let camera;
@@ -30,11 +37,20 @@
   let flashTimer;
   let issueFrame;
   let connectFrom = '';
+  let editedEdge = null;
+  let branch = null;
   let showIssues = false;
 
   try {
     const savedCatalog = localStorage.getItem(catalogKey);
     if (savedCatalog) catalog = Attack.normalize(JSON.parse(savedCatalog));
+  } catch {}
+  try {
+    const preference = JSON.parse(localStorage.getItem(panelsKey));
+    if (preference) {
+      panels.blocks = preference.blocks !== false;
+      panels.properties = preference.properties !== false;
+    }
   } catch {}
   try {
     const saved = localStorage.getItem(draftKey);
@@ -69,13 +85,9 @@
     if (saveTimer) autoSave();
   });
 
-  function changed({ redraw = false } = {}) {
+  function markChanged() {
     changes = true;
     updateHeading();
-    if (redraw) {
-      renderGraph();
-      renderList();
-    }
     if (showIssues) {
       cancelAnimationFrame(issueFrame);
       issueFrame = requestAnimationFrame(drawIssues);
@@ -84,10 +96,39 @@
     saveTimer = setTimeout(autoSave, 220);
   }
 
+  function changed({ redraw = false } = {}) {
+    const active = document.activeElement;
+    const typing = active?.matches('textarea, input:not([type=checkbox], [type=radio], [type=file])');
+    history.record(p, typing ? active : null);
+    markChanged();
+    if (redraw) {
+      renderGraph();
+      renderList();
+    }
+  }
+
+  function replay(direction) {
+    const restored = history[direction]();
+    if (!restored) return;
+    p = restored;
+    if (!nodeById(selected)) selected = p.start || p.nodes[0]?.id || '';
+    editedEdge = null;
+    branch = null;
+    connectFrom = '';
+    markChanged();
+    renderGraph();
+    renderList();
+    renderInspector();
+  }
+
   function openProject(next, ask = true) {
     if (ask && changes && !confirm('Текущий сценарий изменён. Сохраните JSON, если хотите сохранить копию. Заменить сценарий?')) return;
     if (saveTimer) autoSave();
     p = next;
+    history = EditorHistory.create(p);
+    editedEdge = null;
+    branch = null;
+    search = '';
     selected = p.start || p.nodes[0]?.id || '';
     pane = 'details';
     changes = false;
@@ -155,6 +196,8 @@
     if (!heading) return;
     heading.title.textContent = p.title || 'Без названия';
     heading.restore.hidden = !savedDraft || savedDraft.id === p.id;
+    heading.undo.disabled = !history.canUndo;
+    heading.redo.disabled = !history.canRedo;
     heading.draft.textContent = storageAvailable ? (changes ? 'Изменён · сохранение в браузере' : 'Локальный проект') : 'Хранение ограничено · сохраните JSON';
   }
 
@@ -172,61 +215,112 @@
 
   function select(id, scroll = false) {
     if (!nodeById(id)) return;
+    if (branch && !visibleGraph().ids?.has(id)) branch = null;
     if (connectFrom) {
       const source = nodeById(connectFrom);
       connectFrom = '';
       if (source && source.type !== 'end') {
+        if (Model.isQuestion(source) && source.edges.length >= Model.maxLinks) {
+          renderGraph();
+          return report('Исчерпан лимит переходов.', true);
+        }
         if (!Model.isQuestion(source)) source.edges = [{ ...source.edges[0], target: id }];
-        else if (source.edges.length < Model.maxLinks) source.edges.push({ target: id, label: '', fallback: false, when: [], loopReason: '' });
-        else report('Исчерпан лимит переходов.', true);
-        selected = source.id;
-        pane = 'edges';
+        else source.edges.push({ target: id, label: '', fallback: false, when: [], loopReason: '' });
         changed();
-        report('Переход добавлен. Для вопроса задайте условие.');
-        renderGraph();
-        renderInspector();
-        renderList();
+        editEdge(source, source.edges.length - 1);
         return;
       }
     }
     selected = id;
+    editedEdge = null;
     renderGraph();
     renderInspector();
     renderList();
     if (scroll) camera.center(cards.get(id));
   }
 
+  function visibleGraph() {
+    if (!branch) return { nodes: p.nodes, ids: null, permits: () => true };
+    const source = nodeById(branch.source);
+    const edge = branch.edge;
+    if (!source || (edge && (!source.edges.includes(edge) || !nodeById(edge.target)))) {
+      branch = null;
+      return { nodes: p.nodes, ids: null, permits: () => true };
+    }
+    const permits = (node, candidate) => !edge || node.id !== source.id || candidate === edge;
+    const ids = Model.walk([edge ? edge.target : source.id], id => {
+      const node = nodeById(id);
+      return node.edges.filter(candidate => permits(node, candidate) && !candidate.loopReason?.trim() && nodeById(candidate.target))
+        .map(candidate => candidate.target);
+    });
+    ids.add(source.id);
+    return { nodes: p.nodes.filter(node => ids.has(node.id)), ids, permits };
+  }
+
+  function showBranch(node, edge = null) {
+    branch = { source: node.id, edge };
+    editedEdge = null;
+    connectFrom = '';
+    selected = node.id;
+    renderGraph();
+    renderList();
+    renderInspector();
+    fitView();
+  }
+
+  function fullGraph() {
+    branch = null;
+    renderGraph();
+    renderList();
+    if (cards.has(selected)) camera.center(cards.get(selected));
+  }
+
+  function fitView() {
+    camera.fit(branch ? Graph.measure(cards) : undefined);
+  }
+
   function renderList() {
-    if (!nodeList) return;
-    const summary = el('div', { class: 'step-list-title' }, el('h2', {}, 'Блоки'), el('span', {}, String(p.nodes.length)));
-    nodeList.replaceChildren(summary, ...p.nodes.map(node => button('', () => select(node.id, true), {
+    if (!nodeResults) return;
+    const normalize = value => value.toLowerCase().replaceAll('ё', 'е');
+    const terms = normalize(search).trim().split(/\s+/).filter(Boolean);
+    const items = terms.length ? p.nodes.filter(node => {
+      const text = normalize(node.title + ' ' + node.instructions + ' ' + node.criteria);
+      return terms.every(term => text.includes(term));
+    }) : visibleGraph().nodes;
+    nodeCount.textContent = items.length === p.nodes.length ? String(items.length) : items.length + ' / ' + p.nodes.length;
+    nodeResults.replaceChildren(...items.map(node => button('', () => select(node.id, true), {
       class: 'list-node ' + (node.id === selected ? 'selected' : ''), 'aria-pressed': node.id === selected ? 'true' : 'false'
     })));
-    p.nodes.forEach((node, i) => nodeList.children[i + 1].append(
+    items.forEach((node, i) => nodeResults.children[i].append(
       el('span', { class: 'dot ' + kindClass[node.type], 'aria-hidden': 'true' }),
       el('span', {}, node.title || 'Без названия', el('small', {}, p.start === node.id ? 'Старт · ' + Model.kinds[node.type] : Model.kinds[node.type]))));
+    if (terms.length && !items.length) nodeResults.append(el('p', { class: 'muted search-empty' }, 'Совпадений нет.'));
   }
 
   function lines() {
     const boxes = Graph.measure(cards);
+    const visible = visibleGraph();
     Graph.resize(canvas, boxes, 960, 620);
-    Graph.draw(canvas.querySelector('svg'), p.nodes, boxes,
-      (node, edge) => node.id === selected || edge.target === selected ? 'active' : 'idle',
-      { idle: '#72849c', active: '#62e3bd' });
+    Graph.draw(canvas.querySelector('svg'), visible.nodes, boxes,
+      (node, edge) => edge === editedEdge ? 'editing' : node.id === selected || edge.target === selected ? 'active' : 'idle',
+      { idle: '#72849c', active: '#62e3bd', editing: '#f7bd62' },
+      { select: editEdge, title: id => nodeById(id)?.title || 'Без названия', visible: visible.permits });
   }
 
   function renderGraph() {
     if (!canvas) return;
-    const layer = Graph.svg('svg', { class: 'wires', 'aria-hidden': 'true' });
+    const layer = Graph.svg('svg', { class: 'wires' });
     canvas.replaceChildren(layer);
     cards.clear();
-    for (const node of p.nodes) {
+    const visible = visibleGraph();
+    const roles = Model.rolesFor(p);
+    for (const node of visible.nodes) {
       const element = button('', () => select(node.id), {
         class: 'graph-node ' + kindClass[node.type] + (node.id === selected ? ' selected' : ''),
         'aria-label': (node.title || 'Без названия') + ' · ' + Model.kinds[node.type],
         'aria-pressed': node.id === selected ? 'true' : 'false'
       });
-      Graph.card(element, node, p.start === node.id);
+      Graph.card(element, node, p.start === node.id, Object.hasOwn(roles, node.role) ? roles[node.role] : 'Роль не назначена');
       element.addEventListener('pointerdown', event => {
         if (event.button !== 0 || connectFrom) return;
         const start = { x: event.clientX, y: event.clientY, left: node.x, top: node.y };
@@ -259,6 +353,8 @@
     }
     lines();
     graphRoot.querySelector('.graph-empty').hidden = p.nodes.length > 0;
+    graphRoot.querySelector('#branch-reset').hidden = !branch;
+    graphRoot.querySelector('#arrange').disabled = Boolean(branch);
     const connection = graphRoot.querySelector('#connection-hint');
     connection.hidden = !connectFrom;
   }
@@ -286,22 +382,76 @@
     camera.fit();
   }
 
-  function addNode(type, from = null, point = null) {
-    if (p.nodes.length >= Model.maxNodes) return report('Достигнут предел в 250 блоков.', true);
+  function createNode(type, from = null, point = null) {
     const previous = cards.get(from?.id || selected);
     const { x, y } = point || (previous
       ? { x: previous.offsetLeft + previous.offsetWidth + 68, y: previous.offsetTop }
       : camera.worldAt(52, 64));
-    const node = from ? Model.normalizeNode({ ...from, id: Model.id(), x, y, edges: [] })
+    return from ? Model.normalizeNode({ ...from, id: Model.id(), x, y, edges: [] })
       : Model.newNode(type, Model.kinds[type], x, y);
+  }
+
+  function addNode(type, from = null, point = null) {
+    if (p.nodes.length >= Model.maxNodes) return report('Достигнут предел в 250 блоков.', true);
+    finishNode(createNode(type, from, point));
+  }
+
+  function finishNode(node) {
     p.nodes.push(node);
     if (!p.start) p.start = node.id;
+    branch = null;
+    editedEdge = null;
     connectFrom = '';
     selected = node.id;
     pane = 'details';
     changed({ redraw: true });
     renderInspector();
     camera.reveal(cards.get(node.id));
+  }
+
+  function editEdge(node, index) {
+    const edge = node.edges[index];
+    if (!edge) return;
+    connectFrom = '';
+    selected = node.id;
+    editedEdge = edge;
+    pane = 'edges';
+    setPanel('properties', true);
+    renderGraph();
+    renderList();
+    renderInspector();
+    const row = inspector.querySelector('.current-edge');
+    row?.scrollIntoView({ block: 'nearest' });
+    row?.querySelector('select')?.focus({ preventScroll: true });
+  }
+
+  function insertNode(source, edge, type) {
+    if (p.nodes.length >= Model.maxNodes) return report('Достигнут предел в 250 блоков.', true);
+    const target = nodeById(edge.target);
+    if (!source.edges.includes(edge) || !target) return;
+    const sourceCard = cards.get(source.id);
+    const targetCard = cards.get(target.id);
+    const x = Math.round((source.x + target.x) / 2);
+    const y = Math.max(source.y + (sourceCard?.offsetHeight || 102), target.y + (targetCard?.offsetHeight || 102)) + 36;
+    const node = createNode(type, null, { x, y });
+    node.edges.push({ target: target.id, label: '', when: [], fallback: Model.isQuestion(node), loopReason: '' });
+    edge.target = node.id;
+    finishNode(node);
+  }
+
+  function addFollowing(source) {
+    if (p.nodes.length >= Model.maxNodes) return report('Достигнут предел в 250 блоков.', true);
+    const question = Model.isQuestion(source);
+    const existing = source.edges[0];
+    if (!question && nodeById(existing?.target)) return insertNode(source, existing, 'action');
+    if (question && source.edges.length >= Model.maxLinks) return report('Исчерпан лимит переходов.', true);
+    const card = cards.get(source.id);
+    const node = createNode('action', null, { x: source.x + (card?.offsetWidth || 210) + 68, y: source.y });
+    const edge = { target: node.id, label: '', when: [], fallback: false, loopReason: '' };
+    if (question) source.edges.push(edge);
+    else source.edges = [edge];
+    finishNode(node);
+    if (question) editEdge(source, source.edges.length - 1);
   }
 
   function setStart(node) {
@@ -316,6 +466,8 @@
     p.nodes.forEach(item => { item.edges = item.edges.filter(edge => edge.target !== node.id); });
     if (p.start === node.id) p.start = '';
     selected = p.nodes[0]?.id || '';
+    branch = null;
+    editedEdge = null;
     connectFrom = '';
     changed({ redraw: true });
     renderInspector();
@@ -324,9 +476,10 @@
   function listEditor(title, addLabel, values, create, draw, limit, onRemove = () => {}) {
     const content = el('div', { class: 'row-stack' });
     function refresh() {
-      content.replaceChildren(...values.map((item, i) => el('div', { class: 'repeat-row' }, draw(item, refresh, i),
+      content.replaceChildren(...values.map((item, i) => el('div', { class: 'repeat-row' + (item === editedEdge ? ' current-edge' : '') }, draw(item, refresh, i),
         button('Удалить', () => {
           values.splice(i, 1);
+          if (editedEdge === item) editedEdge = null;
           onRemove(item);
           changed({ redraw: true });
           refresh();
@@ -359,6 +512,8 @@
   function properties(node) {
     const checklist = node.type === 'checklist';
     const question = Model.isQuestion(node);
+    const roles = Model.rolesFor(p);
+    if (!Object.hasOwn(roles, node.role)) Object.defineProperty(roles, node.role, { value: 'Роль не назначена', enumerable: true });
     return [
       textField('Название блока', node.title, value => { node.title = value; changed({ redraw: true }); }, { maxlength: 180 }),
       field('Тип блока', options(Model.kinds, node.type, value => {
@@ -366,7 +521,7 @@
         changed({ redraw: true });
         renderInspector();
       })),
-      field('Исполнитель', options(Model.roles, node.role, value => { node.role = value; changed({ redraw: true }); })),
+      field('Исполнитель', options(roles, node.role, value => { node.role = value; changed({ redraw: true }); }, { 'aria-label': 'Исполнитель' })),
       area('Инструкция', node.instructions, value => { node.instructions = value; changed(); }, 5),
       area('Критерии решения', node.criteria, value => { node.criteria = value; changed(); }, 3),
       node.type === 'end' ? el('div', { class: 'split-fields' },
@@ -384,6 +539,22 @@
         area('Текст или HTTPS-ссылка', item.value, value => { item.value = value; changed(); }, 3)
       ], Model.maxItems)
     ];
+  }
+
+  function editableFields(node) {
+    return listEditor('Поля для аналитика', 'Добавить поле', node.fields,
+      () => ({ id: Model.id(), label: '', type: 'text', required: false, choices: [] }),
+      (item, refresh) => [
+        textField('Название поля', item.label, value => { item.label = value; changed(); }, { maxlength: 180 }),
+        field('Тип поля', options(Model.fieldTypes, item.type, value => { item.type = value; changed(); refresh(); })),
+        el('label', { class: 'choice' }, el('input', {
+          type: 'checkbox', checked: item.required, onchange: event => { item.required = event.target.checked; changed(); }
+        }), 'Обязательное поле'),
+        item.type === 'select' && area('Варианты по одному на строку', item.choices.join('\n'), value => {
+          item.choices = value.split('\n').map(choice => choice.trim().slice(0, 180)).filter(Boolean).slice(0, Model.maxItems);
+          changed();
+        }, 4)
+      ], Model.maxFields);
   }
 
   function transitions(node) {
@@ -418,9 +589,13 @@
   }
 
   function projectDetails() {
+    dialog.addEventListener('close', renderInspector, { once: true });
     modal('Свойства плейбука', el('div', { class: 'dialog-content' },
       textField('Название', p.title, value => { p.title = value; changed(); }, { maxlength: 180 }),
       area('Описание и область применения', p.summary, value => { p.summary = value; changed(); }),
+      listEditor('Дополнительные роли', 'Добавить роль', p.customRoles, () => ({ id: Model.id(), label: '' }), role =>
+        textField('Название роли', role.label, value => { role.label = value; changed({ redraw: true }); }, { maxlength: 120 }), Model.maxItems,
+      role => { p.nodes.filter(node => node.role === role.id).forEach(node => { node.role = 'l1'; }); }),
       el('section', { class: 'property-section' }, el('h3', {}, 'Привязки Enterprise ATT&CK ' + catalog.version), tagEditor(p.attack)),
       listEditor('Источники', 'Добавить источник', p.sources, () => ({ title: '', url: '' }), source => [
         textField('Название', source.title, value => { source.title = value; changed(); }, { maxlength: 250 }),
@@ -435,15 +610,16 @@
       inspector.replaceChildren(el('h2', {}, 'Свойства блока'), el('p', { class: 'muted' }, 'Выберите блок на схеме или добавьте новый.'));
       return;
     }
-    const panes = { details: 'Содержание', edges: 'Переходы', attack: 'ATT&CK' };
+    const panes = { details: 'Содержание', edges: 'Переходы', fields: 'Поля', attack: 'ATT&CK' };
     inspector.replaceChildren(el('div', { class: 'inspector-title' }, el('h2', {}, 'Свойства блока'),
       p.start === node.id ? el('span', { class: 'tag' }, 'Начальный') : button('Сделать начальным', () => setStart(node), { class: 'plain' })),
       el('nav', { class: 'subtabs', 'aria-label': 'Свойства блока' }, Object.entries(panes).map(([id, label]) =>
         button(label, () => { pane = id; renderInspector(); }, { 'aria-pressed': pane === id ? 'true' : 'false' }))),
-      el('div', { class: 'inspector-content' }, pane === 'details' ? properties(node) : pane === 'edges' ? transitions(node) : tagEditor(node.attack)),
+      el('div', { class: 'inspector-content' }, pane === 'details' ? properties(node) : pane === 'edges' ? transitions(node) : pane === 'fields' ? editableFields(node) : tagEditor(node.attack)),
       el('div', { class: 'inspector-actions' },
         button('Копировать блок', () => addNode(node.type, node), { class: 'plain' }),
-        button('Выгрузить блок', () => json(ExportPlaybook.safeName(node.title) + '.block.json', Model.readBlock({ format: Model.blockFormat, node })), { class: 'plain' }),
+        button('Выгрузить блок', () => json(ExportPlaybook.safeName(node.title) + '.block.json',
+          Model.readBlock({ format: Model.blockFormat, node, customRole: p.customRoles.find(role => role.id === node.role) })), { class: 'plain' }),
         button('Удалить блок', () => deleteNode(node), { class: 'plain danger' })));
   }
 
@@ -465,26 +641,76 @@
     try {
       const content = await pick('.json,application/json', 2 * 1024 * 1024);
       if (content === null) return;
-      const { node } = Model.readBlock(JSON.parse(content));
+      const { node, customRole } = Model.readBlock(JSON.parse(content));
+      if (p.nodes.length >= Model.maxNodes) throw new Error('Достигнут предел в 250 блоков.');
+      if (customRole) {
+        const known = p.customRoles.find(role => role.id === customRole.id);
+        if (!known || known.label !== customRole.label) {
+          if (p.customRoles.length >= Model.maxItems) throw new Error('Достигнут предел дополнительных ролей.');
+          const id = known ? Model.id() : customRole.id;
+          p.customRoles.push({ ...customRole, id });
+          node.role = id;
+        }
+      }
       addNode(node.type, node);
     } catch (error) { report(error.message, true); }
   }
 
+  function syncPanels() {
+    if (!workspace) return;
+    nodeList.hidden = !panels.blocks;
+    inspector.hidden = !panels.properties;
+    workspace.classList.toggle('hide-blocks', !panels.blocks);
+    workspace.classList.toggle('hide-properties', !panels.properties);
+    for (const name of Object.keys(panels)) heading.panelButtons[name].setAttribute('aria-expanded', String(panels[name]));
+  }
+
+  function setPanel(name, visible) {
+    if (panels[name] === visible) return;
+    panels[name] = visible;
+    syncPanels();
+    try { localStorage.setItem(panelsKey, JSON.stringify(panels)); } catch {}
+  }
+
   function editor() {
     heading = { title: el('h1'), draft: el('p', { class: 'muted' }),
+      undo: button('Отменить', () => replay('undo'), { title: 'Ctrl+Z' }),
+      redo: button('Повторить', () => replay('redo'), { title: 'Ctrl+Shift+Z или Ctrl+Y' }),
+      panelButtons: {
+        blocks: button('Панель блоков', () => setPanel('blocks', !panels.blocks), { 'aria-controls': 'block-panel' }),
+        properties: button('Панель свойств', () => setPanel('properties', !panels.properties), { 'aria-controls': 'inspector-panel' })
+      },
       restore: button('Восстановить черновик', () => { if (savedDraft) openProject(Model.read(savedDraft)); }, { hidden: true }) };
-    nodeList = el('section', { class: 'step-list', 'aria-label': 'Блоки плейбука' });
+    nodeCount = el('span');
+    nodeResults = el('div', { class: 'step-list-results' });
+    nodeList = el('section', { id: 'block-panel', class: 'step-list', 'aria-label': 'Блоки плейбука' },
+      el('div', { class: 'step-list-title' }, el('h2', {}, 'Блоки'), nodeCount),
+      el('input', { class: 'block-search', type: 'search', 'aria-label': 'Поиск по блокам', placeholder: 'Название или инструкция',
+        value: search, oninput: event => { search = event.target.value; renderList(); } }), nodeResults);
     const panel = el('section', { id: 'validation-panel', class: 'validation', tabindex: '-1', hidden: true });
-    inspector = el('aside', { class: 'inspector', 'aria-label': 'Свойства выбранного блока' });
+    inspector = el('aside', { id: 'inspector-panel', class: 'inspector', 'aria-label': 'Свойства выбранного блока' });
     canvas = el('div', { class: 'canvas graph-canvas' });
     const graphScroller = el('div', { class: 'graph-scroll graph-viewport', tabindex: '0', role: 'region', 'aria-label': 'Схема сценария' },
       canvas, el('p', { class: 'graph-empty' }, 'Добавьте первый блок через «+ Блок» или откройте шаблон.'));
     const scale = el('span', { id: 'zoom-level' });
     camera = Graph.camera(graphScroller, canvas, scale, graphPosition);
-    Graph.contextMenu(graphScroller, (id, pointer) => {
+    Graph.contextMenu(graphScroller, (id, pointer, index) => {
       const node = nodeById(id);
+      const edge = node?.edges[index];
+      if (edge) return [
+        ['Изменить переход', () => editEdge(node, index)],
+        ...Object.entries(Model.kinds).filter(([type]) => type !== 'end')
+          .map(([type, name]) => ['Вставить · ' + name, () => insertNode(node, edge, type)]),
+        ['Показать ветку перехода', () => showBranch(node, edge)]
+      ];
       if (node) return [
-        ['Свойства блока', () => { connectFrom = ''; pane = 'details'; select(node.id); cards.get(node.id).focus({ preventScroll: true }); }],
+        ['Свойства блока', () => {
+          connectFrom = ''; pane = 'details'; setPanel('properties', true); select(node.id); cards.get(node.id).focus({ preventScroll: true });
+        }],
+        ...(node.type !== 'end' ? [
+          ['Добавить следующий блок', () => addFollowing(node)],
+          ['Показать ветку от блока', () => showBranch(node)]
+        ] : []),
         ...(p.start !== id ? [['Сделать начальным', () => setStart(node)]] : []),
         ['Копировать блок', () => addNode(node.type, node)],
         ['Удалить блок', () => deleteNode(node)]
@@ -493,32 +719,36 @@
       const point = pointer && camera.worldAt(pointer.x - rect.left, pointer.y - rect.top);
       return [
         ...Object.entries(Model.kinds).map(([type, title]) => ['Добавить · ' + title, () => addNode(type, null, point)]),
-        ['По ширине', () => camera.fit()]
+        ['По ширине', fitView]
       ];
     });
     const typeMenu = el('details', { class: 'type-menu' }, el('summary', {}, '+ Блок'),
       el('div', {}, Object.entries(Model.kinds).map(([type, label]) => button(label, () => { typeMenu.open = false; addNode(type); })),
         button('Открыть типовой блок', () => { typeMenu.open = false; importBlock(); })));
     graphRoot = el('section', { class: 'graph' },
-      el('div', { class: 'graph-bar' }, typeMenu, button('Разложить', arrange, { title: 'Автоматически разложить блоки' }),
+      el('div', { class: 'graph-bar' }, typeMenu, button('Разложить', arrange, { id: 'arrange', title: 'Автоматически разложить блоки' }),
+        button('Вся схема', fullGraph, { id: 'branch-reset', hidden: true }),
         el('div', { class: 'zoom-control', 'aria-label': 'Масштаб' },
           button('−', () => camera.zoomBy(1 / 1.2), { 'aria-label': 'Уменьшить масштаб' }),
           scale,
           button('+', () => camera.zoomBy(1.2), { 'aria-label': 'Увеличить масштаб' }),
-          button('По ширине', () => camera.fit()))),
+          button('По ширине', fitView))),
       el('div', { id: 'connection-hint', class: 'connection-hint', hidden: true }, 'Выберите целевой блок',
         button('Отмена', () => { connectFrom = ''; renderGraph(); }, { class: 'plain' })),
       graphScroller, panel);
+    workspace = el('div', { class: 'workspace' }, nodeList, graphRoot, inspector);
     app.replaceChildren(
       el('header', { class: 'project-bar' },
         el('div', {}, heading.title, heading.draft),
         el('div', { class: 'toolbar' },
           button('Новый', () => openProject(Model.fresh())),
-          heading.restore,
+          heading.restore, heading.undo, heading.redo, heading.panelButtons.blocks, heading.panelButtons.properties,
           button('Свойства', projectDetails),
+          button('Тесты', () => EditorTests.open(p, modal, changed)),
           button('Проверить', () => { showIssues = !showIssues; drawIssues(); }),
           button('Предпросмотр', () => publish(true), { class: 'preview-button' }))),
-      el('div', { class: 'workspace' }, nodeList, graphRoot, inspector));
+      workspace);
+    syncPanels();
     updateHeading();
     renderList();
     renderGraph();
@@ -612,6 +842,8 @@
     document.querySelectorAll('[data-view]').forEach(item => item.setAttribute('aria-pressed', item.dataset.view === view ? 'true' : 'false'));
     heading = null;
     nodeList = null;
+    nodeResults = null;
+    workspace = null;
     canvas = null;
     cards.clear();
     inspector = null;
@@ -619,6 +851,22 @@
     else if (view === 'attack') attackPage();
     else editor();
   }
+
+  document.addEventListener('focusout', event => {
+    if (event.target.matches('input, textarea')) history.endGroup();
+  });
+  document.addEventListener('keydown', event => {
+    if (view !== 'editor' || dialog.open || event.target.closest('.graph-context')) return;
+    if (event.key === 'Escape' && branch) {
+      fullGraph();
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.closest('input, textarea, [contenteditable]')) return;
+    const key = event.key.toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    event.preventDefault();
+    replay(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+  });
 
   document.querySelector('.logo').addEventListener('click', event => { event.preventDefault(); switchView('editor'); });
   document.querySelectorAll('[data-view]').forEach(item => item.addEventListener('click', () => switchView(item.dataset.view)));

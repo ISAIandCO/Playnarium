@@ -108,3 +108,7 @@ legend { padding-inline: 4px; color: var(--muted); font-size: 13px; font-weight:
 .diagram-node.current .node-footer, .diagram-node.visited .node-footer { color: var(--accent); }
 .diagram-info { display: grid; gap: 6px; padding: 12px 15px; }
 .diagram-info ul { margin: 0; padding-inline-start: 23px; overflow-wrap: anywhere; }
+
+.stage-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
+.stage-fields textarea { min-height: 5em; }
+.stage-fields .field { align-content: start; }

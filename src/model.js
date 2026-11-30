@@ -4,7 +4,16 @@
   const format = 'playnarium@1';
   const blockFormat = 'playnarium-block@1';
   const kinds = { action: 'Действие', checklist: 'Чек-лист', single: 'Один ответ', multiple: 'Несколько ответов', end: 'Итог' };
-  const roles = { l1: 'Первая линия SOC', approval: 'Требуется согласование', l2: 'Следующая линия SOC' };
+  const roles = {
+    l1: 'SOC L1', l2: 'SOC L2', l3: 'SOC L3', ir: 'Группа реагирования', approval: 'Требуется согласование',
+    admin: 'Системные администраторы', network: 'Сетевые инженеры', helpdesk: 'Техподдержка L1',
+    appowner: 'Владелец сервиса', devops: 'Инженеры эксплуатации'
+  };
+  const fieldTypes = { text: 'Строка', multiline: 'Многострочный текст', number: 'Число', date: 'Дата', select: 'Выбор из списка' };
+  const maxFields = 24;
+  const maxTests = 50;
+  const maxTestSteps = 1000;
+  const maxFieldValue = 4000;
   const severity = { info: 'Информационная', low: 'Низкая', medium: 'Средняя', high: 'Высокая', critical: 'Критическая' };
   const disposition = { benign: 'Легитимное событие', monitoring: 'Недостаточно данных / наблюдение', incident: 'Инцидент', escalation: 'Эскалация', other: 'Другой результат' };
   const materials = { note: 'Пояснение', warning: 'Предупреждение', command: 'Команда', query: 'Запрос', link: 'Ссылка' };
@@ -28,12 +37,29 @@
     }
   }
 
+  function normalizeRole(role) {
+    return { id: token(role?.id), label: text(role?.label, 120) };
+  }
+
+  function rolesFor(playbook) {
+    return Object.fromEntries([...Object.entries(roles), ...(playbook.customRoles || [])
+      .filter(role => role.id && !Object.hasOwn(roles, role.id))
+      .map(role => [role.id, role.label.trim() || 'Роль без названия'])]);
+  }
+
+  function normalizeTest(raw) {
+    return { id: token(raw?.id), name: text(raw?.name, 150), expected: token(raw?.expected),
+      answers: list(raw?.answers, maxTestSteps).map(answer => ({
+        node: token(answer?.node), selected: list(answer?.selected).map(token)
+      })) };
+  }
+
   function normalizeNode(raw) {
     const node = raw && typeof raw === 'object' ? raw : {};
     return {
       id: token(node.id), type: choose(kinds, node.type, 'action'),
       title: text(node.title, 180), instructions: text(node.instructions),
-      role: choose(roles, node.role, 'l1'),
+      role: token(node.role) || 'l1',
       criteria: text(node.criteria), waypoint: text(node.waypoint, 1000),
       outcome: choose(disposition, node.outcome, 'other'), severity: choose(severity, node.severity, 'info'),
       x: coordinate(node.x), y: coordinate(node.y), attack: attacks(node.attack),
@@ -44,6 +70,10 @@
       edges: list(node.edges, maxLinks).map(edge => ({
         target: token(edge?.target), label: text(edge?.label, 180), fallback: edge?.fallback === true,
         when: list(edge?.when).map(token), loopReason: text(edge?.loopReason, 1000)
+      })),
+      fields: list(node.fields, maxFields).map(item => ({
+        id: token(item?.id), label: text(item?.label, 180), type: choose(fieldTypes, item?.type, 'text'),
+        required: item?.required === true, choices: list(item?.choices).map(value => text(value, 180))
       }))
     };
   }
@@ -52,8 +82,11 @@
     if (raw?.format !== format || !token(raw.id) || !Array.isArray(raw.nodes)) {
       throw new Error('Выберите исходный JSON Playnarium версии 1.');
     }
-    if (raw.nodes.length > maxNodes || raw.nodes.some(node => node?.items?.length > maxItems || node?.materials?.length > maxItems || node?.edges?.length > maxLinks)) {
-      throw new Error('Файл превышает лимиты редактора: 250 блоков, 40 пунктов или материалов и 80 переходов на блок.');
+    if (raw.nodes.length > maxNodes || raw.nodes.some(node => node?.items?.length > maxItems || node?.materials?.length > maxItems || node?.edges?.length > maxLinks || node?.fields?.length > maxFields)) {
+      throw new Error('Файл превышает лимиты редактора: 250 блоков, 40 пунктов или материалов, 24 заполняемых поля и 80 переходов на блок.');
+    }
+    if (raw.tests?.length > maxTests || (Array.isArray(raw.tests) && raw.tests.some(test => test?.answers?.length > maxTestSteps)) || raw.customRoles?.length > maxItems) {
+      throw new Error('Превышен предел числа тестов, ответов или ролей в проекте.');
     }
     const nodes = raw.nodes.map(normalizeNode);
     if (new Set(nodes.map(node => node.id)).size !== nodes.length || nodes.some(node => !node.id)) {
@@ -63,7 +96,7 @@
       format, id: raw.id, title: text(raw.title, 180), summary: text(raw.summary),
       start: token(raw.start), attack: attacks(raw.attack),
       sources: list(raw.sources).map(item => ({ title: text(item?.title, 250), url: text(item?.url, 2000) })),
-      nodes
+      nodes, customRoles: list(raw.customRoles).map(normalizeRole), tests: list(raw.tests, maxTests).map(normalizeTest)
     };
   }
 
@@ -114,6 +147,14 @@
     }
     if (!p.title.trim()) issue('Укажите название плейбука.');
     if (!nodes.has(p.start)) issue('Назначьте начальный блок.');
+    const knownRoles = rolesFor(p);
+    const customRoleIds = new Set();
+    for (const role of p.customRoles) {
+      if (!role.id || !role.label.trim() || Object.hasOwn(roles, role.id) || customRoleIds.has(role.id)) {
+        issue('В свойствах плейбука укажите уникальные роли с непустыми названиями.');
+      }
+      customRoleIds.add(role.id);
+    }
     checkAttack(p.attack, '');
     p.sources.forEach(source => {
       if (!source.title.trim() || !safeUrl(source.url)) issue('Укажите название и корректную HTTPS-ссылку для каждого источника.');
@@ -122,6 +163,16 @@
     for (const node of p.nodes) {
       const add = (message, level) => issue(message, node.id, level);
       if (!node.title.trim()) add('Укажите название блока.');
+      if (!Object.hasOwn(knownRoles, node.role)) add('Назначьте этапу существующую роль.');
+      const fieldIds = new Set();
+      for (const item of node.fields) {
+        if (!item.id || !item.label.trim() || fieldIds.has(item.id)) add('Заполняемые поля должны иметь уникальные ключи и названия.');
+        fieldIds.add(item.id);
+        if (item.type === 'select' && (!item.choices.length || item.choices.some(value => !value.trim())
+          || new Set(item.choices).size !== item.choices.length)) {
+          add('У поля «' + item.label + '» должны быть непустые, неповторяющиеся варианты.');
+        }
+      }
       if (!node.instructions.trim()) add('Добавьте инструкции или опишите результат.', 'warning');
       checkAttack(node.attack, node.id);
       for (const material of node.materials) {
@@ -196,11 +247,13 @@
   function readBlock(raw) {
     if (raw?.format !== blockFormat || !raw.node || !token(raw.node.id)) throw new Error('Выберите JSON типового блока Playnarium.');
     const node = normalizeNode(raw.node);
-    return { format: blockFormat, node: { ...node, edges: [] } };
+    const role = normalizeRole(raw.customRole);
+    return { format: blockFormat, node: { ...node, edges: [] },
+      ...(role.id === node.role && role.label.trim() && !Object.hasOwn(roles, role.id) ? { customRole: role } : {}) };
   }
 
-  const api = { format, blockFormat, kinds, roles, severity, disposition, materials, maxNodes, maxItems, maxLinks,
-    text, id, safeUrl, normalizeNode, read, readBlock, newNode, fresh, key, isQuestion, transition, validate };
+  const api = { format, blockFormat, kinds, roles, severity, disposition, materials, fieldTypes, maxNodes, maxItems, maxLinks, maxFields, maxTests, maxTestSteps, maxFieldValue,
+    text, id, safeUrl, normalizeNode, normalizeTest, rolesFor, read, readBlock, newNode, fresh, key, isQuestion, transition, walk, validate };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.Model = api;
 }());

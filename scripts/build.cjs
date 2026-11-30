@@ -9,7 +9,7 @@ const escapeScript = value => value.replace(/<\/script/gi, '<\\/script');
 const core = ['src/attack.js', 'src/model.js', 'src/dom.js', 'src/graph.js'];
 const runner = { css: concat(['src/run.css', 'src/graph.css']), script: concat([...core, 'src/session.js', 'src/run-graph.js', 'src/runner.js']) };
 const catalog = JSON.parse(gunzipSync(fs.readFileSync(path.join(project, 'data/enterprise-attack.json.gz'))));
-const app = [concat([...core, 'src/export.js']),
+const app = [concat([...core, 'src/export.js', 'src/history.js', 'src/test-cases.js', 'src/editor-tests.js']),
   'globalThis.ATTACK_BUILTIN = ' + JSON.stringify(catalog) + ';', concat(['data/templates.js', 'src/editor.js'])].join('\n');
 const substitutions = {
   STYLE: concat(['src/editor.css', 'src/graph.css']),

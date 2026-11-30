@@ -3,6 +3,7 @@
   const { el, button } = UI;
 
   function create(playbook, nodes, stages) {
+    const roles = Model.rolesFor(playbook);
     const step = stages.at(-1);
     const current = nodes.get(step.node);
     const completed = new Set(stages.filter(stage => stage.finishedAt).map(stage => stage.node));
@@ -23,7 +24,7 @@
       inspected = node.id;
       cards.get(inspected).setAttribute('aria-pressed', 'true');
       info.replaceChildren(el('h3', {}, node.title),
-        el('p', { class: 'muted' }, Model.kinds[node.type] + ' · ' + Model.roles[node.role]),
+        el('p', { class: 'muted' }, Model.kinds[node.type] + ' · ' + roles[node.role]),
         node.instructions && el('p', { class: 'prose' }, node.instructions),
         node.criteria && el('div', {}, el('strong', {}, 'Критерии решения'), el('p', { class: 'prose' }, node.criteria)),
         node.edges.length > 0 && el('ul', { 'aria-label': 'Исходящие переходы' }, node.edges.map(edge => {
@@ -42,7 +43,7 @@
         class: 'diagram-node ' + Graph.kindClass[node.type] + ' ' + status, 'aria-pressed': 'false',
         'aria-current': isCurrent ? 'step' : null, title: node.title,
         'aria-label': node.title + ' · ' + (caption || Model.kinds[node.type])
-      }), node, node.id === playbook.start, caption);
+      }), node, node.id === playbook.start, caption || roles[node.role]);
       cards.set(node.id, card);
       canvas.append(card);
     }

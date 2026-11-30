@@ -329,3 +329,157 @@ test('пустой запуск, восстановление черновика
   await run.locator('.diagram-info').getByRole('heading', { name: 'Итог', exact: true }).waitFor();
   assert.equal(await run.locator('.diagram-node.current strong').textContent(), title);
 });
+
+test('переходы редактируются на схеме, а вставка, удаление и раскладка отменяются', { timeout: 50000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1440, height: 900 } });
+  const editor = await context.newPage();
+  await openPhishing(editor);
+  const left = editor.getByRole('button', { name: 'Панель блоков', exact: true });
+  const right = editor.getByRole('button', { name: 'Панель свойств', exact: true });
+  const region = editor.getByRole('region', { name: 'Схема сценария', exact: true });
+  const initialWidth = (await region.boundingBox()).width;
+  await left.click();
+  await right.click();
+  assert.equal(await editor.locator('#block-panel').isVisible(), false);
+  assert.equal(await editor.locator('#inspector-panel').isVisible(), false);
+  assert.ok((await region.boundingBox()).width > initialWidth + 100);
+  await editor.getByRole('button', { name: 'По ширине', exact: true }).click();
+  const urgent = editor.locator('.wire-hit[data-node-id="urgency"][data-edge-index="0"]');
+  await urgent.waitFor({ state: 'attached' });
+
+  async function clickWire(button = 'left') {
+    const point = await urgent.evaluate(path => {
+      const matrix = path.getScreenCTM();
+      const point = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(matrix);
+      return { x: point.x, y: point.y };
+    });
+    await editor.mouse.click(point.x, point.y, { button });
+  }
+
+  await clickWire();
+  await editor.locator('.current-edge').getByLabel('Подпись на схеме').waitFor();
+  assert.equal(await right.getAttribute('aria-expanded'), 'true');
+  assert.equal(await editor.locator('.current-edge').getByLabel('Подпись на схеме').inputValue(), 'Срочно');
+  const openEdgeMenu = () => urgent.press('Shift+F10');
+  await clickWire('right');
+  await editor.getByRole('menuitem', { name: 'Показать ветку перехода' }).click();
+  assert.equal(await editor.locator('.graph-card[data-node-id="register"]').count(), 0);
+  assert.equal(await editor.locator('.graph-card[data-node-id="urgent"]').count(), 1);
+  assert.equal(await editor.locator('.wire-hit[data-node-id="urgency"]').count(), 1);
+  await editor.getByRole('button', { name: 'Вся схема', exact: true }).click();
+  await left.click();
+  const search = editor.getByRole('searchbox', { name: 'Поиск по блокам' });
+  await search.fill('оригиналы хранилище');
+  await editor.locator('.step-list-results button').filter({ hasText: 'Собрать и сопоставить данные' }).click();
+  assert.equal(await editor.locator('.graph-card.selected').getAttribute('data-node-id'), 'evidence');
+  await search.fill('');
+
+  await openEdgeMenu();
+  await editor.getByRole('menuitem', { name: 'Вставить · Действие' }).click();
+  assert.equal(await editor.locator('.graph-card').count(), 11);
+  assert.match(await urgent.getAttribute('aria-label'), /в «Действие» · Срочно/);
+  assert.equal(await editor.locator('.wire-hit').filter({ hasText: /из «Действие» в «Уведомить/ }).count(), 1);
+  await region.press('Control+z');
+  assert.equal(await editor.locator('.graph-card').count(), 10);
+  assert.match(await urgent.getAttribute('aria-label'), /Уведомить.*Срочно/);
+  await region.press('Control+Shift+z');
+  assert.equal(await editor.locator('.graph-card').count(), 11);
+
+  const inserted = editor.locator('.graph-card').last();
+  const before = await inserted.evaluate(card => ({ x: card.offsetLeft, y: card.offsetTop }));
+  await editor.getByRole('button', { name: 'Разложить', exact: true }).click();
+  assert.notDeepEqual(await inserted.evaluate(card => ({ x: card.offsetLeft, y: card.offsetTop })), before);
+  await editor.getByRole('button', { name: 'Отменить', exact: true }).click();
+  assert.deepEqual(await inserted.evaluate(card => ({ x: card.offsetLeft, y: card.offsetTop })), before);
+  await inserted.press('Shift+F10');
+  editor.once('dialog', prompt => prompt.accept());
+  await editor.getByRole('menuitem', { name: 'Удалить блок' }).click();
+  assert.equal(await editor.locator('.graph-card').count(), 10);
+  await editor.getByRole('button', { name: 'Отменить', exact: true }).click();
+  assert.equal(await editor.locator('.graph-card').count(), 11);
+  assert.match(await urgent.getAttribute('aria-label'), /в «Действие» · Срочно/);
+
+  await inserted.press('Shift+F10');
+  await editor.getByRole('menuitem', { name: 'Добавить следующий блок' }).click();
+  assert.equal(await editor.locator('.graph-card').count(), 12);
+  const extra = await editor.locator('.graph-card').last().getAttribute('data-node-id');
+  assert.match(await editor.locator('.wire-hit[data-node-id="' + extra + '"]').getAttribute('aria-label'), /Уведомить/);
+});
+
+test('тестовые прохождения, дополнительные роли и поля доходят до автономного HTML', { timeout: 50000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-author-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const editor = await context.newPage();
+  await openPhishing(editor);
+  await editor.getByRole('button', { name: 'Тесты', exact: true }).click();
+  const dialog = editor.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Новый тест', exact: true }).click();
+  await dialog.getByLabel('Название теста').fill('Легитимная рассылка');
+  await dialog.getByLabel('Ожидаемый итог').selectOption({ label: 'Завершить как легитимное событие' });
+  await dialog.getByRole('radio', { name: 'Нет подтверждённых срочных признаков' }).check();
+  await dialog.getByRole('button', { name: 'Записать ответ' }).click();
+  await dialog.getByRole('radio', { name: 'Подтверждено легитимное объяснение' }).check();
+  await dialog.getByRole('button', { name: 'Записать ответ' }).click();
+  await dialog.getByRole('button', { name: 'Сохранить тест' }).click();
+  await dialog.getByRole('button', { name: 'Запустить все тесты' }).click();
+  await dialog.getByRole('status').filter({ hasText: 'Пройдено 1 из 1' }).waitFor();
+  await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+
+  await editor.getByRole('button', { name: 'Свойства', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Добавить роль' }).click();
+  await dialog.getByLabel('Название роли').fill('Дежурный команды почты');
+  await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  const roles = editor.getByLabel('Исполнитель', { exact: true });
+  await roles.locator('option').filter({ hasText: 'Техподдержка L1' }).waitFor({ state: 'attached' });
+  await roles.locator('option').filter({ hasText: 'Сетевые инженеры' }).waitFor({ state: 'attached' });
+  await roles.selectOption({ label: 'Дежурный команды почты' });
+  await editor.getByRole('button', { name: 'Поля', exact: true }).click();
+  await editor.getByRole('button', { name: 'Добавить поле' }).click();
+  await editor.getByLabel('Название поля').fill('ID доказательства');
+  await editor.getByRole('checkbox', { name: 'Обязательное поле' }).check();
+  await editor.getByRole('button', { name: 'Добавить поле' }).click();
+  await editor.getByLabel('Название поля').last().fill('Источник');
+  await editor.getByLabel('Тип поля').last().selectOption({ label: 'Выбор из списка' });
+  await editor.getByLabel('Варианты по одному на строку').fill('Почтовый шлюз\nПрокси');
+  const html = path.join(dir, 'author.html');
+  await downloaded(editor, 'Экспорт HTML', html);
+  const source = Export.importProject(await fs.readFile(html, 'utf8'));
+  assert.equal(source.tests[0].name, 'Легитимная рассылка');
+  assert.deepEqual(source.tests[0].answers.map(answer => answer.selected), [['no'], ['benign']]);
+  assert.equal(source.nodes[0].fields.length, 2);
+
+  const run = await context.newPage();
+  await run.goto(pathToFileURL(html).href);
+  await run.locator('.run-stage-meta').getByText('Дежурный команды почты', { exact: true }).waitFor();
+  await run.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  await run.getByRole('status').filter({ hasText: 'Заполните поле «ID доказательства»' }).waitFor();
+  await run.getByLabel('ID доказательства', { exact: true }).fill('SOC-E001');
+  await run.getByLabel('Источник', { exact: true }).selectOption({ label: 'Почтовый шлюз' });
+  await run.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  await run.getByText('Состояние и отчёт', { exact: true }).click();
+  const report = path.join(dir, 'report.json');
+  await downloaded(run, 'Отчёт JSON', report);
+  const first = JSON.parse(await fs.readFile(report, 'utf8')).steps[0];
+  assert.equal(first.role, 'Дежурный команды почты');
+  assert.deepEqual(first.fields.map(item => item.value), ['SOC-E001', 'Почтовый шлюз']);
+  const state = path.join(dir, 'state.json');
+  await downloaded(run, 'Сохранить состояние', state);
+  await run.reload();
+  await run.getByText('Состояние и отчёт', { exact: true }).click();
+  await chooseFile(run, 'Загрузить состояние', state);
+  await run.getByRole('heading', { name: 'Есть признаки срочного воздействия?' }).waitFor();
+  await run.getByRole('button', { name: 'Назад', exact: true }).click();
+  assert.equal(await run.getByLabel('ID доказательства', { exact: true }).inputValue(), 'SOC-E001');
+
+  editor.once('dialog', prompt => prompt.accept());
+  await chooseFile(editor, 'Открыть JSON / HTML', html);
+  await editor.getByText('Плейбук открыт для редактирования.').waitFor();
+  await editor.getByRole('button', { name: 'Тесты', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Запустить все тесты' }).click();
+  await dialog.getByRole('status').filter({ hasText: 'Пройдено 1 из 1' }).waitFor();
+});

@@ -7,15 +7,35 @@
   const now = () => new Date().toISOString();
 
   function stage(node) {
-    return { node, answers: [], checks: [], note: '', enteredAt: now(), finishedAt: '' };
+    return { node, answers: [], checks: [], fields: {}, note: '', enteredAt: now(), finishedAt: '' };
   }
 
   function start(playbook, fingerprint) {
     return { format, fingerprint, incident: '', analyst: '', severity: '', startedAt: now(), stages: [stage(playbook.start)] };
   }
 
+  const fieldValue = (values, id) => values && Object.hasOwn(values, id) ? values[id] : '';
+
+  function validField(field, value) {
+    if (typeof value !== 'string' || value.length > M.maxFieldValue) return false;
+    if (!value.trim()) return !field.required;
+    if (field.type === 'select') return field.choices.includes(value);
+    if (field.type === 'number') return /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value));
+    if (field.type === 'date') {
+      const parsed = new Date(value + 'T00:00:00Z');
+      return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    }
+    return true;
+  }
+
+  function fieldIssue(node, values) {
+    const field = node.fields.find(item => !validField(item, fieldValue(values, item.id)));
+    return field ? 'Заполните поле «' + field.label + '» корректным значением.' : '';
+  }
+
   function completion(node, value) {
-    if (node.type === 'end') return '';
+    const fieldError = fieldIssue(node, value.fields);
+    if (fieldError || node.type === 'end') return fieldError;
     if (node.type === 'checklist' && node.items.some(item => item.required && !value.checks.includes(item.id))) {
       return 'Отметьте обязательные проверки.';
     }
@@ -66,11 +86,18 @@
       if ((!M.isQuestion(node) && answers.length) || (node.type === 'single' && answers.length > 1) || (node.type !== 'checklist' && checks.length)) {
         throw new Error('Ответы не соответствуют типу этапа.');
       }
-      const stage = { node: node.id, answers, checks, note: M.text(saved.note), enteredAt: saved.enteredAt, finishedAt: date(saved.finishedAt) };
+      const savedFields = saved.fields ?? {};
+      const fieldsById = new Map(node.fields.map(field => [field.id, field]));
+      if (!savedFields || typeof savedFields !== 'object' || Array.isArray(savedFields)
+        || Object.entries(savedFields).some(([id, value]) => !fieldsById.has(id) || typeof value !== 'string' || value.length > M.maxFieldValue)) {
+        throw new Error('В истории содержатся неизвестные поля или недопустимые значения.');
+      }
+      const stage = { node: node.id, answers, checks, fields: { ...savedFields },
+        note: M.text(saved.note), enteredAt: saved.enteredAt, finishedAt: date(saved.finishedAt) };
       if (index < raw.stages.length - 1) {
         if (!stage.finishedAt || completion(node, stage) || node.type === 'end') throw new Error('В истории есть незавершённый этап.');
         expected = M.transition(node, answers).target;
-      } else if (node.type !== 'end') {
+      } else if (node.type !== 'end' || fieldIssue(node, stage.fields)) {
         stage.finishedAt = '';
       }
       return stage;
@@ -81,13 +108,15 @@
 
   function report(session, playbook, attackVersion) {
     const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
+    const roles = M.rolesFor(playbook);
     const steps = session.stages.map(step => {
       const node = nodes.get(step.node);
       return {
-        id: node.id, title: node.title, role: M.roles[node.role], waypoint: node.waypoint,
+        id: node.id, title: node.title, role: roles[node.role], waypoint: node.waypoint,
         enteredAt: step.enteredAt, finishedAt: step.finishedAt,
         answers: node.items.filter(item => step.answers.includes(item.id)).map(item => item.label),
         checklist: node.type === 'checklist' ? node.items.map(item => ({ label: item.label, checked: step.checks.includes(item.id) })) : [],
+        ...(node.fields.length ? { fields: node.fields.map(field => ({ id: field.id, label: field.label, type: field.type, value: fieldValue(step.fields, field.id) })) } : {}),
         note: step.note, attack: node.attack
       };
     });
@@ -97,7 +126,7 @@
       analyst: session.analyst, severity: M.severity[session.severity] || '', startedAt: session.startedAt, exportedAt: now(), attackVersion, attack: playbook.attack, outcome, steps };
   }
 
-  const api = { start, completion, advance, back, restore, report };
+  const api = { start, fieldValue, fieldIssue, completion, advance, back, restore, report };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.Session = api;
 }());

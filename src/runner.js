@@ -4,6 +4,7 @@
   const root = document.querySelector('#run-root');
   const payload = JSON.parse(document.querySelector('#playnarium-data').textContent);
   const p = Model.read(payload.playbook);
+  const roles = Model.rolesFor(p);
   const nodes = new Map(p.nodes.map(node => [node.id, node]));
   const entries = new Map(payload.catalog.entries.map(entry => [entry.id, entry]));
   const key = 'playnarium-run:' + payload.fingerprint;
@@ -45,6 +46,7 @@
       if (step.waypoint && step.finishedAt) lines.push('Промежуточный результат: ' + step.waypoint);
       if (step.attack.length) lines.push('ATT&CK: ' + step.attack.join(', '));
       step.checklist.forEach(item => lines.push((item.checked ? '[x] ' : '[ ] ') + item.label));
+      step.fields?.forEach(item => lines.push(item.label + ': ' + (item.value || '—')));
       if (step.note) lines.push('Наблюдения: ' + step.note);
       lines.push('');
     });
@@ -67,7 +69,7 @@
   }
 
   function changeStage(index) {
-    if (session.stages.slice(index + 1).some(step => step.note || step.answers.length || step.checks.length)
+    if (session.stages.slice(index + 1).some(step => step.note || step.answers.length || step.checks.length || Object.values(step.fields).some(Boolean))
       && !confirm('При возврате ответы и наблюдения следующих этапов будут удалены. Продолжить?')) return;
     Session.back(session, index);
     message = '';
@@ -79,7 +81,7 @@
   function render(focusHeading = false) {
     const current = session.stages.at(-1);
     const node = nodes.get(current.node);
-    const finished = node.type === 'end' && Boolean(current.finishedAt);
+    const finished = () => node.type === 'end' && Boolean(current.finishedAt);
     const status = el('div', { class: 'run-feedback', role: 'status', 'aria-live': 'polite' });
     const nextText = el('small', { class: 'muted' });
     const heading = el('h2', { id: 'stage-title', tabindex: '-1' }, node.title);
@@ -116,20 +118,38 @@
         }), el('span', {}, item.label, checklist && item.required && el('small', { class: 'required' }, 'Обязательный пункт')));
       })) : null;
 
+    const nextButton = button('', () => {
+      try {
+        Session.advance(session, p);
+        error = '';
+        message = '';
+        persist();
+        render(true);
+      } catch (reason) { error = reason.message; feedback(); }
+    }, { class: 'primary' });
     const actions = el('div', { class: 'run-actions' },
-      button('Назад', () => changeStage(session.stages.length - 2), { disabled: session.stages.length < 2 }),
-      button(node.type === 'end' ? (finished ? 'Итог зафиксирован' : 'Зафиксировать итог') : 'Продолжить', () => {
-        try {
-          Session.advance(session, p);
+      button('Назад', () => changeStage(session.stages.length - 2), { disabled: session.stages.length < 2 }), nextButton);
+
+    const fields = node.fields.length > 0 && el('fieldset', { class: 'run-choices stage-fields' },
+      el('legend', {}, 'Данные проверки'), node.fields.map(item => {
+        const value = Session.fieldValue(current.fields, item.id);
+        const options = { value, 'aria-label': item.label, required: item.required, oninput: event => {
+          current.fields = { ...current.fields, [item.id]: event.target.value };
+          if (finished() && Session.fieldIssue(node, current.fields)) current.finishedAt = '';
           error = '';
-          message = '';
           persist();
-          render(true);
-        } catch (reason) { error = reason.message; feedback(); }
-      }, { class: 'primary', disabled: finished }));
+          feedback();
+        } };
+        const control = item.type === 'multiline'
+          ? el('textarea', { ...options, rows: 3, maxlength: Model.maxFieldValue })
+          : item.type === 'select'
+            ? el('select', options, ['', ...item.choices].map(choice => el('option', { value: choice, selected: choice === value }, choice || 'Выберите значение')))
+            : el('input', { ...options, type: item.type, maxlength: Model.maxFieldValue, step: item.type === 'number' ? 'any' : null });
+        return field(item.label, control, item.required ? 'Обязательное поле' : '');
+      }));
     const card = el('article', { class: 'run-card', 'aria-labelledby': 'stage-title' },
       el('div', { class: 'run-stage-meta' }, el('span', {}, 'Этап ' + session.stages.length),
-        el('span', { class: 'tag ' + (node.role === 'approval' ? 'amber' : '') }, Model.roles[node.role])),
+        el('span', { class: 'tag ' + (node.role === 'approval' ? 'amber' : '') }, roles[node.role])),
       heading,
       node.type === 'end' && el('p', { class: 'run-outcome' }, Model.disposition[node.outcome] + ' · ' + Model.severity[node.severity]),
       el('p', { class: 'prose' }, node.instructions),
@@ -138,7 +158,7 @@
         el('h3', {}, material.title || Model.materials[material.type]),
         material.type === 'link' ? link('Открыть ссылку ↗', material.value)
           : ['command', 'query'].includes(material.type) ? el('pre', {}, material.value) : el('p', { class: 'prose' }, material.value))),
-      choices,
+      choices, fields,
       node.attack.length > 0 && el('details', { class: 'run-details' }, el('summary', {}, 'Связанные техники ATT&CK'),
         node.attack.map(id => attackEntry(id, entries))),
       node.waypoint && el('p', { class: 'muted' }, 'Результат этапа: ' + node.waypoint),
@@ -148,6 +168,8 @@
       })),
       nextText, status, actions);
     function feedback() {
+      nextButton.textContent = node.type === 'end' ? (finished() ? 'Итог зафиксирован' : 'Зафиксировать итог') : 'Продолжить';
+      nextButton.disabled = finished();
       const edge = Model.transition(node, current.answers);
       nextText.textContent = node.type === 'end' ? '' : edge ? 'Далее: ' + (nodes.get(edge.target)?.title || '—') : 'Следующий этап зависит от ответа.';
       status.textContent = error || message;
