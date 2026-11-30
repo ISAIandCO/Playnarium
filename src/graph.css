@@ -1,3 +1,36 @@
 .graph-viewport { overflow: clip; cursor: grab; touch-action: none; user-select: none; }
 .graph-viewport.panning, .graph-viewport.panning button { cursor: grabbing; }
 .graph-canvas { transform-origin: top left; }
+
+.graph-card {
+  position: absolute;
+  width: 210px;
+  min-height: 102px;
+  height: auto;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 4px;
+  padding: 9px 11px;
+  text-align: start;
+}
+.graph-card > strong,
+.graph-card .node-footer { white-space: normal; overflow-wrap: anywhere; }
+
+.graph-context {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  min-width: min(216px, calc(100vw - 8px));
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--stroke, var(--line));
+  border-radius: 8px;
+  background: var(--panel, var(--paper));
+  color: var(--text, var(--ink));
+  box-shadow: 0 8px 25px #0004;
+}
+.graph-context button { text-align: start; border: 0; background: transparent; }
+.graph-context button:hover,
+.graph-context button:focus-visible { background: var(--raised, var(--shade)); color: var(--accent); outline-offset: -2px; }

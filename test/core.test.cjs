@@ -13,15 +13,16 @@ const catalog = Attack.normalize(JSON.parse(gunzipSync(fs.readFileSync(path.join
 
 function graph() {
   const p = Model.fresh('Проверка');
-  const [question, normal] = p.nodes;
+  const question = Model.newNode('multiple', 'Проверить признаки');
+  const normal = Model.newNode('end', 'Завершение');
   const exception = Model.newNode('end', 'Эскалация');
-  question.type = 'multiple';
+  p.start = question.id;
   question.instructions = 'Выберите признаки';
   normal.instructions = 'Обычное завершение';
   exception.instructions = 'Передать L2';
   question.items = [{ id: 'one', label: 'Признак 1' }, { id: 'two', label: 'Признак 2' }];
   question.edges = [{ target: normal.id, fallback: true }, { target: exception.id, when: ['one', 'two'] }];
-  p.nodes.push(exception);
+  p.nodes.push(question, normal, exception);
   return Model.read(p);
 }
 

@@ -22,6 +22,18 @@ async function downloaded(page, label, target) {
   return item;
 }
 
+async function openPhishing(page) {
+  await page.goto(editorUrl);
+  await page.getByRole('button', { name: 'Шаблоны', exact: true }).click();
+  await page.locator('.template-card').filter({ has: page.getByRole('heading', { name: 'Фишинг', exact: true }) })
+    .getByRole('button', { name: 'Открыть шаблон' }).click();
+}
+
+async function addBlock(page, type) {
+  await page.locator('.type-menu > summary').click();
+  await page.locator('.type-menu').getByRole('button', { name: type, exact: true }).click();
+}
+
 test('файловый редактор и плейбук работают в офлайн-браузере', { timeout: 45000 }, async t => {
   const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
   t.after(() => browser.close());
@@ -34,7 +46,8 @@ test('файловый редактор и плейбук работают в о
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(editorUrl);
-  await page.getByRole('heading', { name: 'Фишинг', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Новый плейбук', exact: true }).waitFor();
+  assert.equal(await page.locator('.graph-node').count(), 0);
   await page.getByRole('button', { name: 'Шаблоны', exact: true }).click();
   assert.equal(await page.locator('.template-card').count(), 15);
   await page.locator('.topbar').getByRole('button', { name: 'ATT&CK', exact: true }).click();
@@ -43,12 +56,19 @@ test('файловый редактор и плейбук работают в о
   await page.getByRole('button', { name: 'Редактор', exact: true }).click();
   await page.getByRole('button', { name: 'Новый', exact: true }).click();
   await page.getByRole('heading', { name: 'Новый плейбук', exact: true }).waitFor();
+  await addBlock(page, 'Действие');
+  await page.getByLabel('Название блока').fill('Первичный триаж');
   await page.getByLabel('Инструкция', { exact: true }).fill('Проверка источников для <алерт>');
   await page.getByRole('button', { name: 'Свойства', exact: true }).click();
   await page.getByLabel('Название', { exact: true }).fill('Офлайн-триаж');
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
-  await page.locator('.step-list button').filter({ hasText: 'Зафиксировать результат' }).click();
+  await addBlock(page, 'Итог');
+  await page.getByLabel('Название блока').fill('Зафиксировать результат');
   await page.getByLabel('Инструкция', { exact: true }).fill('Передать отчёт');
+  await page.locator('.step-list button').filter({ hasText: 'Первичный триаж' }).click();
+  await page.getByRole('button', { name: 'Переходы', exact: true }).click();
+  await page.getByRole('button', { name: 'Добавить переход', exact: true }).click();
+  await page.getByLabel('Цель перехода').selectOption({ label: 'Зафиксировать результат' });
   await page.getByRole('button', { name: 'Проверить', exact: true }).click();
   await page.getByText('Ошибок и предупреждений нет.', { exact: false }).waitFor();
   await page.getByRole('button', { name: 'Предпросмотр', exact: true }).click();
@@ -117,7 +137,7 @@ test('ветки шаблона различаются и могут быть п
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-branches-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const editor = await context.newPage();
-  await editor.goto(editorUrl);
+  await openPhishing(editor);
   const html = path.join(dir, 'phishing.html');
   await downloaded(editor, 'Экспорт HTML', html);
   const run = await context.newPage();
@@ -207,7 +227,7 @@ test('граф панорамируется мышью и клавишами, а
   }
 
   const editor = await context.newPage();
-  await editor.goto(editorUrl);
+  await openPhishing(editor);
   await verifyNavigation(editor);
 
   await editor.locator('.step-list button').first().click();
@@ -232,4 +252,80 @@ test('граф панорамируется мышью и клавишами, а
   const viewport = await run.locator('.graph-viewport').boundingBox();
   const current = await run.locator('.diagram-node.current').boundingBox();
   assert.ok(Math.abs(current.x + current.width / 2 - viewport.x - viewport.width / 2) < 2);
+});
+
+test('пустой запуск, восстановление черновика, длинные заголовки и меню графа', { timeout: 35000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1440, height: 900 } });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-cards-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const editor = await context.newPage();
+  await editor.goto(editorUrl);
+  const nodes = editor.locator('.graph-node');
+  const menu = editor.getByRole('menu', { name: 'Меню схемы Playnarium' });
+  assert.equal(await nodes.count(), 0);
+  await editor.getByRole('region', { name: 'Схема сценария' }).click({ button: 'right', position: { x: 52, y: 64 } });
+  await menu.getByRole('menuitem', { name: 'Добавить · Действие' }).click();
+  assert.equal(await nodes.count(), 1);
+  const first = nodes.first();
+  const original = await first.evaluate(card => card.offsetHeight);
+  const title = ('ОченьПодробноеНазваниеЭтапаБезПробелов').repeat(5).slice(0, 180);
+  await editor.getByLabel('Название блока').fill(title);
+  await editor.getByLabel('Инструкция').fill('Выполнить проверку');
+  await first.click({ button: 'right' });
+  assert.equal(await menu.getByRole('menuitem', { name: 'Копировать блок' }).count(), 1);
+  await editor.getByLabel('Название блока').dispatchEvent('scroll');
+  assert.equal(await menu.count(), 1);
+  await menu.getByRole('menuitem', { name: 'Свойства блока' }).press('Escape');
+  assert.equal(await menu.count(), 0);
+  await first.press('Shift+F10');
+  await menu.getByRole('menuitem', { name: 'Свойства блока' }).waitFor();
+  await menu.getByRole('menuitem', { name: 'Свойства блока' }).press('Escape');
+
+  await addBlock(editor, 'Итог');
+  await editor.getByLabel('Инструкция').fill('Зафиксировать итог');
+  await editor.locator('.step-list button').first().click();
+  await editor.getByRole('button', { name: 'Переходы', exact: true }).click();
+  await editor.getByRole('button', { name: 'Добавить переход', exact: true }).click();
+  await editor.getByLabel('Цель перехода').selectOption({ label: 'Итог' });
+  await editor.waitForFunction(() => {
+    const draft = JSON.parse(localStorage.getItem('playnarium-editor:draft@1'));
+    return Boolean(draft?.nodes[0]?.edges[0]?.target);
+  });
+
+  await editor.reload();
+  assert.equal(await nodes.count(), 0);
+  await editor.getByRole('button', { name: 'Восстановить черновик' }).click();
+  assert.equal(await nodes.count(), 2);
+  assert.equal(await editor.getByLabel('Название блока').inputValue(), title);
+
+  async function checkCard(card) {
+    const metrics = await card.evaluate(element => {
+      const title = element.querySelector('strong');
+      const footer = element.querySelector('.node-footer');
+      const wire = element.parentElement.querySelector('.wire');
+      return { height: element.offsetHeight, titleHeight: title.clientHeight, titleContent: title.scrollHeight,
+        titleWidth: title.clientWidth, titleContentWidth: title.scrollWidth,
+        titleBottom: title.getBoundingClientRect().bottom, footerTop: footer.getBoundingClientRect().top,
+        expectedY: element.offsetTop + element.offsetHeight / 2, wireY: wire.getPointAtLength(0).y };
+    });
+    assert.ok(metrics.height > original);
+    assert.ok(metrics.titleContent - metrics.titleHeight <= 1);
+    assert.equal(metrics.titleWidth, metrics.titleContentWidth);
+    assert.ok(metrics.titleBottom <= metrics.footerTop);
+    assert.equal(metrics.wireY, metrics.expectedY);
+  }
+
+  await checkCard(first);
+  const html = path.join(dir, 'cards.html');
+  await downloaded(editor, 'Экспорт HTML', html);
+  const run = await context.newPage();
+  await run.goto(pathToFileURL(html).href);
+  await run.getByRole('tab', { name: 'Схема' }).click();
+  await checkCard(run.locator('.diagram-node.current'));
+  await run.locator('.diagram-node').last().click({ button: 'right' });
+  await run.getByRole('menuitem', { name: 'Показать блок' }).click();
+  await run.locator('.diagram-info').getByRole('heading', { name: 'Итог', exact: true }).waitFor();
+  assert.equal(await run.locator('.diagram-node.current strong').textContent(), title);
 });

@@ -47,9 +47,16 @@
       canvas.append(card);
     }
 
-    Graph.resize(canvas, playbook.nodes);
-    Graph.draw(layer, playbook.nodes, (_node, edge) => edge === next ? 'next' : followed.has(edge) ? 'taken' : 'idle',
-      { idle: '#697b8a', taken: '#0b6955', next: '#255bbe' });
+    function centerCurrent() {
+      inspect(current);
+      camera.center(cards.get(current.id));
+    }
+
+    Graph.contextMenu(viewport, id => [
+      ...(id ? [['Показать блок', () => inspect(nodes.get(id))]] : []),
+      ['К текущему этапу', centerCurrent],
+      ['По ширине', () => camera.fit()]
+    ]);
     inspect(current);
 
     const element = el('div', { class: 'run-diagram' },
@@ -61,10 +68,17 @@
         button('−', () => camera.zoomBy(1 / 1.2), { 'aria-label': 'Уменьшить масштаб' }), scale,
         button('+', () => camera.zoomBy(1.2), { 'aria-label': 'Увеличить масштаб' }),
         button('По ширине', () => camera.fit()),
-        button('К текущему этапу', () => { inspect(current); camera.center(current); }))),
+        button('К текущему этапу', centerCurrent))),
       viewport, info);
 
-    return { element, show() { camera.fit(); camera.reveal(current); } };
+    return { element, show() {
+      const boxes = Graph.measure(cards);
+      Graph.resize(canvas, boxes);
+      Graph.draw(layer, playbook.nodes, boxes, (_node, edge) => edge === next ? 'next' : followed.has(edge) ? 'taken' : 'idle',
+        { idle: '#697b8a', taken: '#0b6955', next: '#255bbe' });
+      camera.fit();
+      camera.reveal(cards.get(current.id));
+    } };
   }
 
   globalThis.RunGraph = { create };

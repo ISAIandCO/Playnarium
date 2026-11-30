@@ -72,10 +72,7 @@
   }
 
   function fresh(title = 'Новый плейбук') {
-    const first = newNode('action', 'Первичный триаж', 72, 82);
-    const end = newNode('end', 'Зафиксировать результат', 410, 82);
-    first.edges.push({ target: end.id });
-    return read({ format, id: id(), title, start: first.id, nodes: [first, end] });
+    return read({ format, id: id(), title, nodes: [] });
   }
 
   const key = items => [...items].sort().join(',');

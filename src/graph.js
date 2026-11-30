@@ -1,8 +1,6 @@
 (function () {
   'use strict';
-  const { el } = UI;
-  const blockWidth = 210;
-  const blockHeight = 102;
+  const { el, button } = UI;
   const kindClass = { action: 'blue', checklist: 'teal', single: 'purple', multiple: 'purple', end: 'amber' };
 
   function svg(tag, attributes = {}) {
@@ -19,10 +17,16 @@
 
   const edgeLabel = (node, edge) => edge.label?.trim() || edgeCondition(node, edge);
 
-  function resize(canvas, nodes, minWidth = 0, minHeight = 0) {
-    canvas.style.width = Math.max(minWidth, ...nodes.map(node => node.x + blockWidth + 140)) + 'px';
-    canvas.style.height = Math.max(minHeight, ...nodes.map(node => node.y + blockHeight + 132)) + 'px';
+  function bounds(element) {
+    return { x: element.offsetLeft, y: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight };
   }
+
+  function resize(canvas, boxes, minWidth = 0, minHeight = 0) {
+    canvas.style.width = Math.max(minWidth, ...[...boxes.values()].map(box => box.x + box.width + 140)) + 'px';
+    canvas.style.height = Math.max(minHeight, ...[...boxes.values()].map(box => box.y + box.height + 132)) + 'px';
+  }
+
+  const measure = cards => new Map([...cards].map(([id, card]) => [id, bounds(card)]));
 
   const clampZoom = value => Math.max(.25, Math.min(1.5, value));
 
@@ -55,19 +59,21 @@
       draw();
     }
 
-    function center(node) {
-      position.x = viewport.clientWidth / 2 - (node.x + blockWidth / 2) * position.zoom;
-      position.y = viewport.clientHeight / 2 - (node.y + blockHeight / 2) * position.zoom;
+    function center(element) {
+      const { x, y, width, height } = bounds(element);
+      position.x = viewport.clientWidth / 2 - (x + width / 2) * position.zoom;
+      position.y = viewport.clientHeight / 2 - (y + height / 2) * position.zoom;
       draw();
     }
 
-    function reveal(node) {
+    function reveal(element) {
       const margin = 12;
       const { zoom } = position;
-      const left = node.x * zoom + position.x;
-      const top = node.y * zoom + position.y;
-      const right = viewport.clientWidth - margin - blockWidth * zoom;
-      const bottom = viewport.clientHeight - margin - blockHeight * zoom;
+      const { x, y, width, height } = bounds(element);
+      const left = x * zoom + position.x;
+      const top = y * zoom + position.y;
+      const right = viewport.clientWidth - margin - width * zoom;
+      const bottom = viewport.clientHeight - margin - height * zoom;
       position.x += Math.max(margin, Math.min(left, right)) - left;
       position.y += Math.max(margin, Math.min(top, bottom)) - top;
       draw();
@@ -133,7 +139,7 @@
     viewport.addEventListener('focusin', event => {
       const element = event.target;
       if (element.parentElement === canvas && element.matches('button:focus-visible')) {
-        reveal({ x: element.offsetLeft, y: element.offsetTop });
+        reveal(element);
       }
     });
 
@@ -142,32 +148,31 @@
     return { get zoom() { return position.zoom; }, zoomBy, worldAt, fit, center, reveal };
   }
 
-  function connection(node, target, index) {
-    const fromY = node.y + blockHeight / 2 + (index - (node.edges.length - 1) / 2) * Math.min(12, 60 / node.edges.length);
-    const toY = target.y + blockHeight / 2;
-    if (node.id === target.id) {
-      const right = node.x + blockWidth;
+  function connection(source, target, index, count) {
+    const fromY = source.y + source.height / 2 + (index - (count - 1) / 2) * Math.min(12, 60 / count);
+    const toY = target.y + target.height / 2;
+    const sourceRight = source.x + source.width;
+    const targetRight = target.x + target.width;
+    if (source === target) {
+      const bottom = source.y + source.height;
       return {
-        path: 'M ' + right + ' ' + fromY + ' C ' + (right + 100) + ' ' + fromY + ' '
-          + (right + 95) + ' ' + (node.y + 151) + ' ' + (node.x + 154) + ' ' + (node.y + blockHeight),
-        x: right + 53, y: node.y + blockHeight + 11
+        path: 'M ' + sourceRight + ' ' + fromY + ' C ' + (sourceRight + 100) + ' ' + fromY + ' '
+          + (sourceRight + 95) + ' ' + (bottom + 49) + ' ' + (sourceRight - 56) + ' ' + bottom,
+        x: sourceRight + 53, y: bottom + 11
       };
     }
 
-    const offset = target.x - node.x;
-    if (Math.abs(offset) <= blockWidth + 24) {
-      const fromX = node.x + blockWidth;
-      const toX = target.x + blockWidth;
-      const bend = Math.max(fromX, toX) + 66;
+    if (target.x <= sourceRight + 24 && source.x <= targetRight + 24) {
+      const bend = Math.max(sourceRight, targetRight) + 66;
       return {
-        path: 'M ' + fromX + ' ' + fromY + ' C ' + bend + ' ' + fromY + ' ' + bend + ' ' + toY + ' ' + toX + ' ' + toY,
-        x: (fromX + toX + bend * 6) / 8, y: (fromY + toY) / 2 - 7
+        path: 'M ' + sourceRight + ' ' + fromY + ' C ' + bend + ' ' + fromY + ' ' + bend + ' ' + toY + ' ' + targetRight + ' ' + toY,
+        x: (sourceRight + targetRight + bend * 6) / 8, y: (fromY + toY) / 2 - 7
       };
     }
 
-    const direction = Math.sign(offset);
-    const fromX = node.x + (direction > 0 ? blockWidth : 0);
-    const toX = target.x + (direction < 0 ? blockWidth : 0);
+    const direction = Math.sign(target.x - source.x);
+    const fromX = direction > 0 ? sourceRight : source.x;
+    const toX = direction > 0 ? target.x : targetRight;
     const bend = Math.abs(toX - fromX) / 2;
     return {
       path: 'M ' + fromX + ' ' + fromY + ' C ' + (fromX + direction * bend) + ' ' + fromY + ' '
@@ -176,8 +181,7 @@
     };
   }
 
-  function draw(layer, nodes, stateFor, colors) {
-    const byId = new Map(nodes.map(node => [node.id, node]));
+  function draw(layer, nodes, boxes, stateFor, colors) {
     const defs = svg('defs');
     for (const [name, fill] of Object.entries(colors)) {
       const marker = svg('marker', { id: 'arrow-' + name, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
@@ -188,10 +192,10 @@
     const labels = [];
     for (const node of nodes) {
       node.edges.forEach((edge, index) => {
-        const target = byId.get(edge.target);
+        const target = boxes.get(edge.target);
         if (!target) return;
         const state = stateFor(node, edge) || 'idle';
-        const { path, x, y } = connection(node, target, index);
+        const { path, x, y } = connection(boxes.get(node.id), target, index, node.edges.length);
         const line = svg('path', { d: path, class: 'wire ' + state, 'marker-end': 'url(#arrow-' + state + ')' });
         if (edge.loopReason) line.setAttribute('stroke-dasharray', '6 5');
         lines.push(line);
@@ -207,6 +211,8 @@
   }
 
   function card(element, node, isStart, indicator = '') {
+    element.classList.add('graph-card');
+    element.dataset.nodeId = node.id;
     element.style.left = node.x + 'px';
     element.style.top = node.y + 'px';
     element.append(el('small', {}, el('span', { class: 'dot ' + kindClass[node.type], 'aria-hidden': 'true' }),
@@ -216,5 +222,68 @@
     return element;
   }
 
-  globalThis.Graph = { kindClass, svg, edgeLabel, edgeCondition, resize, camera, draw, card };
+  function contextMenu(viewport, actionsFor) {
+    let close;
+    function open(origin, point) {
+      close?.();
+      const actions = actionsFor(origin.dataset.nodeId || '', point);
+      if (!actions.length) return;
+
+      const scope = new AbortController();
+      const menu = el('div', { class: 'graph-context', role: 'menu', 'aria-label': 'Меню схемы Playnarium' });
+      close = (restoreFocus = false) => {
+        scope.abort();
+        menu.remove();
+        close = null;
+        if (restoreFocus) origin.focus({ preventScroll: true });
+      };
+      const items = actions.map(([label, run]) => button(label, () => {
+        close(true);
+        run();
+      }, { role: 'menuitem', tabindex: '-1' }));
+      menu.append(...items);
+      document.body.append(menu);
+      const rect = origin.getBoundingClientRect();
+      const x = point?.x ?? rect.left;
+      const y = point?.y ?? rect.top;
+      menu.style.left = Math.max(4, Math.min(x, document.documentElement.clientWidth - menu.offsetWidth - 4)) + 'px';
+      menu.style.top = Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4)) + 'px';
+      items[0].focus({ preventScroll: true });
+
+      menu.addEventListener('keydown', key => {
+        const index = items.indexOf(document.activeElement);
+        let next;
+        switch (key.key) {
+          case 'ArrowDown': next = (index + 1) % items.length; break;
+          case 'ArrowUp': next = (index + items.length - 1) % items.length; break;
+          case 'Home': next = 0; break;
+          case 'End': next = items.length - 1; break;
+          case 'Escape': key.stopPropagation(); close(true); break;
+          case 'Tab': close(true); return;
+          default: return;
+        }
+        key.preventDefault();
+        if (next !== undefined) items[next].focus();
+      });
+      document.addEventListener('pointerdown', pointer => {
+        if (!menu.contains(pointer.target)) close();
+      }, { signal: scope.signal, capture: true });
+      window.addEventListener('resize', () => close(true), { signal: scope.signal });
+      window.addEventListener('scroll', event => {
+        if (event.target === document || (event.target instanceof Element && event.target.contains(viewport))) close();
+      }, { signal: scope.signal, capture: true });
+    }
+
+    viewport.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      open(event.target.closest('.graph-card') || viewport, event.button === 2 ? { x: event.clientX, y: event.clientY } : null);
+    });
+    viewport.addEventListener('keydown', event => {
+      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+      event.preventDefault();
+      open(event.target.closest('.graph-card') || viewport, null);
+    });
+  }
+
+  globalThis.Graph = { kindClass, svg, edgeLabel, edgeCondition, measure, resize, camera, draw, card, contextMenu };
 }());

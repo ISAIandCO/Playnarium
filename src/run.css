@@ -93,7 +93,7 @@ legend { padding-inline: 4px; color: var(--muted); font-size: 13px; font-weight:
 .diagram-wires .wire-label { font: 650 12px system-ui, sans-serif; fill: #455c6e; paint-order: stroke; stroke: var(--diagram-bg); stroke-width: 4px; }
 .diagram-wires .wire-label.taken { fill: var(--accent); }
 .diagram-wires .wire-label.next { fill: #255bbe; }
-.diagram-node { position: absolute; width: 210px; height: 102px; display: grid; grid-template-rows: 17px 1fr 16px; gap: 4px; padding: 9px 11px; text-align: left; box-shadow: 0 2px 5px #203c4520; border-left: 4px solid var(--kind); --kind: #4673a5; }
+.diagram-node { box-shadow: 0 2px 5px #203c4520; border-left: 4px solid var(--kind); --kind: #4673a5; }
 .diagram-node.teal { --kind: #228d82; }
 .diagram-node.purple { --kind: #7855ab; }
 .diagram-node.amber { --kind: #aa6c27; }
@@ -103,7 +103,7 @@ legend { padding-inline: 4px; color: var(--muted); font-size: 13px; font-weight:
 .diagram-node small { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
 .diagram-node .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--kind); }
 .diagram-node small b { margin-left: auto; color: var(--accent); }
-.diagram-node strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.27; font-size: 14px; }
+.diagram-node strong { line-height: 1.27; font-size: 14px; }
 .diagram-node .node-footer { font-size: 11px; color: var(--muted); }
 .diagram-node.current .node-footer, .diagram-node.visited .node-footer { color: var(--accent); }
 .diagram-info { display: grid; gap: 6px; padding: 12px 15px; }

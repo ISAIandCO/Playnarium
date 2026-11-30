@@ -79,6 +79,7 @@ legend { color: var(--muted); padding-inline: 5px; }
 .connection-hint { justify-content: space-between; color: var(--accent); background: #1c393b; padding-left: 12px; }
 .graph-scroll { height: max(420px, calc(100vh - 230px)); border-radius: 0 0 11px 11px; background-color: #121b27; background-image: radial-gradient(circle, #354257 1px, transparent 1px); background-size: 21px 21px; }
 .canvas { position: relative; }
+.graph-empty { position: absolute; inset: 0; display: grid; place-content: center; color: var(--muted); text-align: center; padding: 14px; pointer-events: none; }
 .type-menu { position: relative; z-index: 2; }
 .type-menu > summary { list-style: none; background: #1d3938; border-color: #407569; color: var(--accent); display: grid; place-items: center; }
 .type-menu > div { position: absolute; top: 41px; left: 0; width: 206px; padding: 5px; border: 1px solid var(--stroke); border-radius: 8px; background: var(--panel); box-shadow: 0 10px 28px #0008; }
@@ -91,7 +92,7 @@ legend { color: var(--muted); padding-inline: 5px; }
 .wire.active { stroke: var(--accent); stroke-width: 2.5; }
 .wire-label { font: 600 11px system-ui, sans-serif; fill: #b4c4d9; paint-order: stroke; stroke: #121b27; stroke-width: 4px; }
 .wire-label.active { fill: var(--accent); }
-.graph-node { position: absolute; width: 210px; height: 102px; display: grid; grid-template-rows: 17px 1fr 15px; min-height: 0; gap: 4px; padding: 9px 11px; overflow: hidden; text-align: start; background: #1c2a3b; border-color: #3d5067; box-shadow: 0 5px 14px #070c1580; border-left: 3px solid var(--blue); cursor: grab; touch-action: none; user-select: none; }
+.graph-node { background: #1c2a3b; border-color: #3d5067; box-shadow: 0 5px 14px #070c1580; border-left: 3px solid var(--blue); cursor: grab; touch-action: none; user-select: none; }
 .graph-node:active { cursor: grabbing; }
 .graph-node.purple { border-left-color: var(--purple); }
 .graph-node.teal { border-left-color: var(--teal); }
@@ -100,7 +101,7 @@ legend { color: var(--muted); padding-inline: 5px; }
 .graph-node small { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10px; }
 .graph-node small .dot { margin-top: 0; }
 .graph-node small b { margin-left: auto; color: var(--accent); }
-.graph-node strong { font-size: 13px; line-height: 1.26; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.graph-node strong { font-size: 13px; line-height: 1.26; }
 .node-footer { color: var(--muted); font-size: 10px; font-weight: 500; }
 .inspector { display: flex; max-height: max(470px, calc(100vh - 154px)); flex-direction: column; }
 .inspector > h2, .inspector > p { padding: 13px; }

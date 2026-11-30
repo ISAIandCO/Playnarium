@@ -11,12 +11,14 @@
   const builtin = Attack.normalize(globalThis.ATTACK_BUILTIN);
   const { kindClass } = Graph;
   let catalog = builtin;
-  let p = Templates.open('phishing');
+  let p = Model.fresh();
+  let savedDraft = null;
   let selected = '';
   let view = 'editor';
   let pane = 'details';
   let graphRoot = null;
   let canvas = null;
+  const cards = new Map();
   let nodeList = null;
   let inspector = null;
   let heading = null;
@@ -33,12 +35,13 @@
   try {
     const savedCatalog = localStorage.getItem(catalogKey);
     if (savedCatalog) catalog = Attack.normalize(JSON.parse(savedCatalog));
+  } catch {}
+  try {
     const saved = localStorage.getItem(draftKey);
-    if (saved) p = Model.read(JSON.parse(saved));
+    if (saved) savedDraft = Model.read(JSON.parse(saved));
   } catch {
     storageAvailable = false;
   }
-  selected = p.start;
 
   function report(text, error = false) {
     window.clearTimeout(flashTimer);
@@ -49,8 +52,12 @@
   }
 
   function autoSave() {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
     try {
-      localStorage.setItem(draftKey, JSON.stringify(p));
+      const snapshot = Model.read(p);
+      localStorage.setItem(draftKey, JSON.stringify(snapshot));
+      savedDraft = snapshot;
       storageAvailable = true;
     } catch {
       storageAvailable = false;
@@ -79,7 +86,7 @@
 
   function openProject(next, ask = true) {
     if (ask && changes && !confirm('Текущий сценарий изменён. Сохраните JSON, если хотите сохранить копию. Заменить сценарий?')) return;
-    clearTimeout(saveTimer);
+    if (saveTimer) autoSave();
     p = next;
     selected = p.start || p.nodes[0]?.id || '';
     pane = 'details';
@@ -88,7 +95,6 @@
     Object.assign(graphPosition, { x: 0, y: 0, zoom: 1 });
     showIssues = false;
     switchView('editor');
-    autoSave();
     return true;
   }
 
@@ -148,6 +154,7 @@
   function updateHeading() {
     if (!heading) return;
     heading.title.textContent = p.title || 'Без названия';
+    heading.restore.hidden = !savedDraft || savedDraft.id === p.id;
     heading.draft.textContent = storageAvailable ? (changes ? 'Изменён · сохранение в браузере' : 'Локальный проект') : 'Хранение ограничено · сохраните JSON';
   }
 
@@ -186,7 +193,7 @@
     renderGraph();
     renderInspector();
     renderList();
-    if (scroll) camera.center(nodeById(id));
+    if (scroll) camera.center(cards.get(id));
   }
 
   function renderList() {
@@ -201,20 +208,18 @@
   }
 
   function lines() {
-    Graph.draw(canvas.querySelector('svg'), p.nodes,
+    const boxes = Graph.measure(cards);
+    Graph.resize(canvas, boxes, 960, 620);
+    Graph.draw(canvas.querySelector('svg'), p.nodes, boxes,
       (node, edge) => node.id === selected || edge.target === selected ? 'active' : 'idle',
       { idle: '#72849c', active: '#62e3bd' });
-  }
-
-  function canvasSize() {
-    Graph.resize(canvas, p.nodes, 960, 620);
   }
 
   function renderGraph() {
     if (!canvas) return;
     const layer = Graph.svg('svg', { class: 'wires', 'aria-hidden': 'true' });
     canvas.replaceChildren(layer);
-    canvasSize();
+    cards.clear();
     for (const node of p.nodes) {
       const element = button('', () => select(node.id), {
         class: 'graph-node ' + kindClass[node.type] + (node.id === selected ? ' selected' : ''),
@@ -236,7 +241,6 @@
           node.y = Math.min(12000, Math.max(0, Math.round(start.top + dy)));
           element.style.left = node.x + 'px';
           element.style.top = node.y + 'px';
-          canvasSize();
           lines();
         };
         const end = () => {
@@ -250,9 +254,11 @@
         element.addEventListener('pointerup', end);
         element.addEventListener('pointercancel', end);
       });
+      cards.set(node.id, element);
       canvas.append(element);
     }
     lines();
+    graphRoot.querySelector('.graph-empty').hidden = p.nodes.length > 0;
     const connection = graphRoot.querySelector('#connection-hint');
     connection.hidden = !connectFrom;
   }
@@ -267,23 +273,25 @@
       groups.set(node.id, depth);
       node.edges.filter(edge => !edge.loopReason).forEach(edge => queue.push([edge.target, depth + 1]));
     }
-    const counts = new Map();
+    const nextRow = new Map();
+    const boxes = Graph.measure(cards);
     p.nodes.forEach(node => {
       const column = groups.get(node.id) ?? 0;
-      const row = counts.get(column) || 0;
-      counts.set(column, row + 1);
+      const y = nextRow.get(column) ?? 70;
       node.x = Math.min(12000, 50 + column * 278);
-      node.y = Math.min(12000, 70 + row * 156);
+      node.y = Math.min(12000, y);
+      nextRow.set(column, y + boxes.get(node.id).height + 54);
     });
     changed({ redraw: true });
     camera.fit();
   }
 
-  function addNode(type, from = null) {
+  function addNode(type, from = null, point = null) {
     if (p.nodes.length >= Model.maxNodes) return report('Достигнут предел в 250 блоков.', true);
-    const point = camera.worldAt(52, 64);
-    const x = Math.round(point.x) + (p.nodes.length % 3) * 28;
-    const y = Math.round(point.y) + (p.nodes.length % 4) * 35;
+    const previous = cards.get(from?.id || selected);
+    const { x, y } = point || (previous
+      ? { x: previous.offsetLeft + previous.offsetWidth + 68, y: previous.offsetTop }
+      : camera.worldAt(52, 64));
     const node = from ? Model.normalizeNode({ ...from, id: Model.id(), x, y, edges: [] })
       : Model.newNode(type, Model.kinds[type], x, y);
     p.nodes.push(node);
@@ -293,7 +301,13 @@
     pane = 'details';
     changed({ redraw: true });
     renderInspector();
-    camera.reveal(node);
+    camera.reveal(cards.get(node.id));
+  }
+
+  function setStart(node) {
+    p.start = node.id;
+    changed({ redraw: true });
+    renderInspector();
   }
 
   function deleteNode(node) {
@@ -423,11 +437,7 @@
     }
     const panes = { details: 'Содержание', edges: 'Переходы', attack: 'ATT&CK' };
     inspector.replaceChildren(el('div', { class: 'inspector-title' }, el('h2', {}, 'Свойства блока'),
-      p.start === node.id ? el('span', { class: 'tag' }, 'Начальный') : button('Сделать начальным', () => {
-        p.start = node.id;
-        changed({ redraw: true });
-        renderInspector();
-      }, { class: 'plain' })),
+      p.start === node.id ? el('span', { class: 'tag' }, 'Начальный') : button('Сделать начальным', () => setStart(node), { class: 'plain' })),
       el('nav', { class: 'subtabs', 'aria-label': 'Свойства блока' }, Object.entries(panes).map(([id, label]) =>
         button(label, () => { pane = id; renderInspector(); }, { 'aria-pressed': pane === id ? 'true' : 'false' }))),
       el('div', { class: 'inspector-content' }, pane === 'details' ? properties(node) : pane === 'edges' ? transitions(node) : tagEditor(node.attack)),
@@ -461,14 +471,31 @@
   }
 
   function editor() {
-    heading = { title: el('h1'), draft: el('p', { class: 'muted' }) };
+    heading = { title: el('h1'), draft: el('p', { class: 'muted' }),
+      restore: button('Восстановить черновик', () => { if (savedDraft) openProject(Model.read(savedDraft)); }, { hidden: true }) };
     nodeList = el('section', { class: 'step-list', 'aria-label': 'Блоки плейбука' });
     const panel = el('section', { id: 'validation-panel', class: 'validation', tabindex: '-1', hidden: true });
     inspector = el('aside', { class: 'inspector', 'aria-label': 'Свойства выбранного блока' });
     canvas = el('div', { class: 'canvas graph-canvas' });
-    const graphScroller = el('div', { class: 'graph-scroll graph-viewport', tabindex: '0', role: 'region', 'aria-label': 'Схема сценария' }, canvas);
+    const graphScroller = el('div', { class: 'graph-scroll graph-viewport', tabindex: '0', role: 'region', 'aria-label': 'Схема сценария' },
+      canvas, el('p', { class: 'graph-empty' }, 'Добавьте первый блок через «+ Блок» или откройте шаблон.'));
     const scale = el('span', { id: 'zoom-level' });
     camera = Graph.camera(graphScroller, canvas, scale, graphPosition);
+    Graph.contextMenu(graphScroller, (id, pointer) => {
+      const node = nodeById(id);
+      if (node) return [
+        ['Свойства блока', () => { connectFrom = ''; pane = 'details'; select(node.id); cards.get(node.id).focus({ preventScroll: true }); }],
+        ...(p.start !== id ? [['Сделать начальным', () => setStart(node)]] : []),
+        ['Копировать блок', () => addNode(node.type, node)],
+        ['Удалить блок', () => deleteNode(node)]
+      ];
+      const rect = graphScroller.getBoundingClientRect();
+      const point = pointer && camera.worldAt(pointer.x - rect.left, pointer.y - rect.top);
+      return [
+        ...Object.entries(Model.kinds).map(([type, title]) => ['Добавить · ' + title, () => addNode(type, null, point)]),
+        ['По ширине', () => camera.fit()]
+      ];
+    });
     const typeMenu = el('details', { class: 'type-menu' }, el('summary', {}, '+ Блок'),
       el('div', {}, Object.entries(Model.kinds).map(([type, label]) => button(label, () => { typeMenu.open = false; addNode(type); })),
         button('Открыть типовой блок', () => { typeMenu.open = false; importBlock(); })));
@@ -487,6 +514,7 @@
         el('div', {}, heading.title, heading.draft),
         el('div', { class: 'toolbar' },
           button('Новый', () => openProject(Model.fresh())),
+          heading.restore,
           button('Свойства', projectDetails),
           button('Проверить', () => { showIssues = !showIssues; drawIssues(); }),
           button('Предпросмотр', () => publish(true), { class: 'preview-button' }))),
@@ -585,6 +613,7 @@
     heading = null;
     nodeList = null;
     canvas = null;
+    cards.clear();
     inspector = null;
     if (view === 'templates') templates();
     else if (view === 'attack') attackPage();
