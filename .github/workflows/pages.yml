@@ -1,0 +1,62 @@
+name: Publish release to GitHub Pages
+
+on:
+  workflow_run:
+    workflows: [Build and release]
+    branches: [main]
+    types: [completed]
+  release:
+    types: [published, released, prereleased, edited, unpublished, deleted]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync-from-main:
+    if: github.event_name == 'release'
+    permissions:
+      actions: write
+    runs-on: ubuntu-24.04
+    steps:
+      # Release events can use tag refs, while the Pages environment deploys from main.
+      - run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  deploy:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        (github.event.workflow_run.event == 'push' ||
+         github.event.workflow_run.event == 'workflow_dispatch')))
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download the latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir release \
+            --pattern Playnarium.html --pattern SHA256SUMS.txt
+          (cd release && sha256sum --check SHA256SUMS.txt)
+          mkdir site
+          mv release/Playnarium.html site/index.html
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
