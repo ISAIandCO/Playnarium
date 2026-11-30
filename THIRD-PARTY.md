@@ -24,4 +24,4 @@ The MITRE Corporation (MITRE) hereby grants you a non-exclusive, royalty-free li
 
 ## Russian reference text
 
-`data/mitre-ru.json.gz` contains an unofficial machine translation with terminology edits. The offline translation script uses the Argos English→Russian model (package 1.9). The model is a build tool and is not distributed in Playnarium. Source hashes bind translations to the exact English records. MITRE copyright and licensing terms also accompany localized material. [Argos model index](https://github.com/argosopentech/argospm-index)
+`data/mitre-ru.json.gz` contains the unofficial Russian localization of the MITRE reference text. The editorial glossary and reviewed descriptions are in `data/mitre-ru-reviewed.json`. The offline translation script uses the Argos English→Russian model (package 1.9), with checks that preserve names, identifiers, links and commands. The model is used at build time. Source hashes bind reviewed descriptions and cached translations to the exact English records. MITRE copyright and licensing terms also accompany localized material. [Argos model index](https://github.com/argosopentech/argospm-index)

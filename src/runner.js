@@ -253,7 +253,7 @@
       el('details', { class: 'run-details' }, el('summary', {}, 'Источники и Enterprise ATT&CK ' + payload.catalog.version),
         p.attack.map(id => attackEntry(id, entries)),
         el('ul', {}, p.sources.map(source => el('li', {}, link(source.title, source.url)))),
-        el('p', { class: 'muted' }, 'Русский текст материалов MITRE — машинный перевод. Оригинал доступен через US.'),
+        el('p', { class: 'muted' }, 'Материалы MITRE переведены в Playnarium с редакторской вычиткой и машинным переводом. Через US доступен оригинал.'),
         el('p', { class: 'muted' }, Attack.copyright), el('p', { class: 'muted' }, Attack.license), link('Условия использования ATT&CK ↗', Attack.terms),
         p.nodes.some(node => node.materials.some(material => material.type === 'defense')) && el('div', {},
           el('p', { class: 'muted' }, Defense.copyright), el('p', { class: 'muted' }, Defense.license), link('Условия использования D3FEND ↗', Defense.terms))));

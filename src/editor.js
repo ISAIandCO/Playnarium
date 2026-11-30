@@ -1016,7 +1016,7 @@
         }))),
       catalogList(),
       el('footer', { class: 'attack-footer' }, link('Официальные пакеты STIX 2.1 ↗', Attack.source),
-        el('p', {}, 'Русская версия содержит машинный перевод материалов MITRE. Переключатель US открывает оригинал.'),
+        el('p', {}, 'Русская версия подготовлена Playnarium с редакторской вычиткой и машинным переводом. Через US доступен оригинал MITRE.'),
         el('p', {}, Attack.copyright), el('p', {}, Attack.license), link('Условия использования ATT&CK ↗', Attack.terms),
         el('p', {}, link('Онтология D3FEND ↗', Defense.source)),
         el('p', {}, Defense.copyright), el('p', {}, Defense.license), link('Условия использования D3FEND ↗', Defense.terms))));

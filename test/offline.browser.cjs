@@ -79,6 +79,7 @@ test('файловый редактор и плейбук работают в о
   await page.getByRole('searchbox', { name: 'Поиск по ATT&CK' }).fill('T1110.001');
   await page.getByRole('button', { name: 'Привязать T1110.001', exact: true }).click();
   await page.getByRole('button', { name: 'Подобрать защитные меры' }).click();
+  await page.getByRole('button', { name: 'Добавить M1027', exact: true }).click();
   await page.getByRole('button', { name: 'Добавить M1032', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Поиск защитных мер' }).fill('D3-MFA');
   await page.getByRole('button', { name: 'Добавить D3-MFA', exact: true }).click();
@@ -109,7 +110,8 @@ test('файловый редактор и плейбук работают в о
   assert.equal(exportFile.suggestedFilename(), 'Офлайн-триаж.html');
   const original = Export.importProject(await fs.readFile(html, 'utf8'));
   assert.equal(original.title, 'Офлайн-триаж');
-  assert.equal(original.nodes[0].materials[1].url, 'https://d3fend.mitre.org/technique/d3f:Multi-factorAuthentication/');
+  assert.equal(original.nodes[0].materials.find(material => material.title.startsWith('D3-MFA')).url,
+    'https://d3fend.mitre.org/technique/d3f:Multi-factorAuthentication/');
   const source = path.join(dir, 'source.json');
   await downloaded(page, 'Сохранить JSON', source);
   assert.deepEqual(JSON.parse(await fs.readFile(source, 'utf8')), original);
@@ -129,9 +131,17 @@ test('файловый редактор и плейбук работают в о
   await mfa.click();
   await custom.click();
   assert.equal(await run.getByRole('link', { name: 'Источник ↗', exact: true }).count(), 2);
+  const passwords = measures.locator('.defense-entry').filter({ hasText: 'M1027' });
+  await passwords.locator('summary').click();
+  const russian = await passwords.locator('.mitre-prose.mitre-ru').innerText();
+  assert.match(russian, /Pwned Passwords сервиса Have I Been Pwned/);
+  assert.match(russian, /списком запрещённых паролей, составленным по требованиям NIST/);
+  assert.doesNotMatch(russian, /шпон|ч[её]рн[а-яё]* спис[а-яё]* NIST/iu);
+  assert.equal(await passwords.getByRole('link', { name: 'Pwned Passwords', exact: true }).getAttribute('href'), 'https://haveibeenpwned.com/Passwords');
   await run.getByLabel('Наблюдения и комментарии').fill('Язык не сбрасывает заметки');
   const runLanguage = run.getByRole('group', { name: 'Язык материалов MITRE' });
   await runLanguage.getByRole('button', { name: 'US', exact: true }).click();
+  assert.match(await passwords.locator('.mitre-prose.mitre-us').innerText(), /Have I Been Pwned/);
   assert.match(await mfa.innerText(), /Multi-factor Authentication/);
   assert.match(await custom.innerText(), /согласовать с группой IAM/);
   assert.equal(await mfa.locator('..').evaluate(element => element.open), true);

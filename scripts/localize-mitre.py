@@ -1,5 +1,7 @@
-"""Refresh Russian MITRE reference text using the public Argos en→ru model."""
+"""Refresh the Russian MITRE catalogs without sending catalog text to a service."""
+
 import argparse
+from collections import Counter
 import gzip
 import hashlib
 import json
@@ -9,87 +11,73 @@ import re
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 TARGET = DATA / "mitre-ru.json.gz"
-FORMAT = "playnarium-mitre-ru@1"
-PROTECTED = re.compile(
-    r"<code\b[^>]*>[\s\S]*?</code>|\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\r\n]+\x60"
-    r"|\(Citation: [^\r\n]*?\)(?=\s|[().,;:]|$)|!?\[[^\]\r\n]*\]\(\S*?\)"
-    r"|https?://[^\s<>()]+|</?[A-Za-z][\w:-]*(?:\s[^<>]*)?/?>|&(?:#x?[0-9a-fA-F]+|[A-Za-z]+);"
-    r"|\b(?:PowerShell|Windows|Microsoft|Active Directory|Linux|macOS|Unix|Android|Office 365"
-    r"|MITRE ATT&CK|D3FEND|Microsoft Entra ID|Microsoft 365|AWS|Azure|Google Cloud|Docker|Kubernetes)\b"
-    r"|\b[A-Z][A-Z0-9]+(?:[-.][A-Z0-9]+)*\b|\b0x[0-9a-fA-F]+\b"
-    r"|\b[\w.-]+\.(?:exe|dll|ps1|lnk|vbs|bat|sys|jar|zip|msi|sh|json|xml)\b",
+FORMAT = "playnarium-mitre-ru@2"
+
+# Keep names which are often mistaken for prose by a general-purpose model.
+PRODUCTS = (
+    "Have I Been Pwned", "Pwned Passwords", "Active Directory", "Group Policy Management Console",
+    "Microsoft Local Administrator Password Solution", "Microsoft Entra ID", "Azure Active Directory",
+    "Google Authenticator", "Microsoft Authenticator", "Microsoft 365", "Microsoft Office",
+    "Microsoft Defender", "Windows Defender Exploit Guard", "Windows Defender",
+    "Windows Management Instrumentation", "Windows Event Log", "Windows Event Forwarding",
+    "Windows PowerShell", "Windows Script Host", "Windows Terminal", "Windows Update",
+    "Remote Desktop Services", "Resource Monitor", "Process Monitor", "Process Explorer",
+    "Amazon Web Services", "Google Cloud Platform", "Google Cloud", "Google Workspace",
+    "Google Drive", "Google Chrome", "Google Safe Browsing", "Google Docs", "AppleScript",
+    "Microsoft Edge", "Mozilla Firefox", "Internet Explorer", "Task Scheduler",
+    "Network Level Authentication", "Local Security Authority", "Network Policy Server",
+    "CIS Benchmarks", "SCAP Security Guide", "Secure Boot", "SentinelOne", "CrowdStrike",
+    "Cisco Umbrella", "Palo Alto Networks", "Cortex XDR", "Suricata", "Snort", "Wireshark",
+    "Windows", "Microsoft", "Linux", "macOS", "Unix", "Android", "Office 365", "PowerShell",
+    "MITRE ATT&CK", "D3FEND", "AWS", "Azure", "Docker", "Kubernetes", "OpenShift", "OpenSSL",
+    "Bitwarden", "1Password", "LastPass", "KeePass", "Okta", "BitLocker", "AppArmor",
+    "SELinux", "Lynis", "Ansible", "Puppet", "Chef", "OpenSCAP", "Hashcat", "Dropbox",
+    "Sherlock", "John the Ripper", "Cobalt Strike", "BloodHound", "Metasploit", "Mimikatz",
+    "NIST SP 800-63B", "NIST", "GitHub", "GitLab", "OneDrive", "SharePoint", "Outlook",
+    "Exchange Online", "YubiKey", "RSA SecurID", "Intune", "Duo Security", "Thales SafeNet",
+    "Sysinternals", "Sophos", "Elastic Security", "Splunk", "Sysmon", "VirusTotal",
+    "pam_pwquality", "pam_tally2", "pam_faillock", "pam_pwhistory", "pwunconv",
 )
-PLACEHOLDER = re.compile(r"__9\d{3}__")
-BREAK = re.compile(r"(\r?\n+|(?<=[.!?]) +(?=[A-Z]))")
+CITATION = r"\(Citation:\s*[^\r\n]*?\)(?=\s|[().,;:]|$)"
+MARKDOWN_LINK = r"!?\[[^\]\r\n]*\]\((?:[^()\s]|\([^()\s]*\))+\)"
+INLINE_CODE = r"<code\b[^>]*>[\s\S]*?</code>|\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\r\n]+\x60"
+URL = r"https?://[^\s<>()]+"
+TECHNICAL = (
+    r"(?<![\w-])[A-Z][A-Z0-9]+(?:[-.][A-Z0-9]+)*(?![\w-])",
+    r"\b[A-Za-z]+[a-z][A-Z][A-Za-z0-9]+\b",
+    r"\b0x[0-9a-fA-F]+\b",
+    r"\b[\w.-]+\.(?:exe|dll|ps1|lnk|vbs|bat|sys|jar|zip|msi|sh|json|xml|conf|sock|dylib|plist)\b",
+    r"(?<![\w/])(?:[A-Za-z]:\\|\\\\|/(?:etc|var|usr|bin|sys|dev|proc|tmp|home|opt)/)[^\s<>,;()\x60]+",
+    r"(?<![\w])--[a-z][a-z\d-]+\b",
+)
+MARKUP = (INLINE_CODE, MARKDOWN_LINK, CITATION, URL, r"</?[A-Za-z][\w:-]*(?:\s[^<>]*)?/?>",
+          r"&(?:#x?[0-9a-fA-F]+|[A-Za-z]+);")
+LINKED_NAME = re.compile(r"\[([^\]\[\r\n]+)\]\(https://attack\.mitre\.org/(?:software|groups|campaigns)/[^)\s]+\)")
+MARKER = re.compile(r"ZZ(\d{4})Q")
+ALTERNATE = re.compile(r"\[(\d{4})\]")
+BREAK = re.compile(r"(\r?\n+|(?<=[.!?]) +(?=[A-ZÄÖÜА-Я]))")
 LIST_PREFIX = re.compile(r"^(\s*(?:(?:[-*+] |#{1,6} |\d+\. ))?)")
-GLOSSARY = {
-    "Reconnaissance": "Разведка",
-    "Resource Development": "Подготовка ресурсов",
-    "Initial Access": "Первоначальный доступ",
-    "Execution": "Выполнение",
-    "Persistence": "Закрепление",
-    "Privilege Escalation": "Повышение привилегий",
-    "Defense Evasion": "Обход средств защиты",
-    "Stealth": "Скрытность",
-    "Defense Impairment": "Нарушение работы средств защиты",
-    "Credential Access": "Доступ к учётным данным",
-    "Discovery": "Исследование среды",
-    "Lateral Movement": "Горизонтальное перемещение",
-    "Collection": "Сбор данных",
-    "Command and Control": "Управление и контроль",
-    "Exfiltration": "Вывод данных",
-    "Impact": "Воздействие",
-    "Network Share Discovery": "Обнаружение общих сетевых ресурсов",
-    "Network Service Discovery": "Обнаружение сетевых служб",
-    "Network Intrusion Prevention": "Предотвращение сетевых вторжений",
-    "Operating System Configuration": "Настройка операционной системы",
-    "Account Use Policies": "Политики использования учётных записей",
-    "Multi-factor Authentication": "Многофакторная аутентификация",
-    "Password Guessing": "Подбор пароля",
-    "Password Spraying": "Подбор паролей по множеству учётных записей",
-    "Password Policies": "Политики паролей",
-    "Brute Force": "Перебор учётных данных",
-    "Application Isolation and Sandboxing": "Изоляция приложений и песочница",
-    "Application Developer Guidance": "Рекомендации разработчикам приложений",
-    "Audit": "Аудит",
-    "Antivirus/Antimalware": "Антивирус и защита от вредоносного ПО",
-    "Behavior Prevention on Endpoint": "Блокировка нежелательного поведения на конечном узле",
-    "Boot Integrity": "Целостность загрузки",
-    "Code Signing": "Подпись кода",
-    "Credential Access Protection": "Защита доступа к учётным данным",
-    "Data Backup": "Резервное копирование данных",
-    "Data Loss Prevention": "Предотвращение утечек данных",
-    "Disable or Remove Feature or Program": "Отключение или удаление функции либо программы",
-    "Encrypt Sensitive Information": "Шифрование конфиденциальной информации",
-    "Environment Variable Permissions": "Права доступа к переменным окружения",
-    "Execution Prevention": "Предотвращение выполнения",
-    "Exploit Protection": "Защита от эксплуатации уязвимостей",
-    "Filter Network Traffic": "Фильтрация сетевого трафика",
-    "Limit Access to Resource Over Network": "Ограничение сетевого доступа к ресурсам",
-    "Limit Hardware Installation": "Ограничение установки оборудования",
-    "Limit Software Installation": "Ограничение установки программного обеспечения",
-    "Network Segmentation": "Сегментация сети",
-    "Privileged Account Management": "Управление привилегированными учётными записями",
-    "Remote Data Storage": "Удалённое хранение данных",
-    "Restrict File and Directory Permissions": "Ограничение прав доступа к файлам и каталогам",
-    "Restrict Library Loading": "Ограничение загрузки библиотек",
-    "Restrict Registry Permissions": "Ограничение прав доступа к реестру",
-    "Restrict Web-Based Content": "Ограничение веб-контента",
-    "Software Configuration": "Настройка программного обеспечения",
-    "SSL/TLS Inspection": "Инспектирование SSL/TLS",
-    "Threat Intelligence Program": "Программа анализа киберугроз",
-    "Update Software": "Обновление программного обеспечения",
-    "User Account Control": "Контроль учётных записей пользователей",
-    "User Account Management": "Управление учётными записями",
-    "User Training": "Обучение пользователей",
-    "Vulnerability Scanning": "Сканирование на уязвимости",
-}
-DESCRIPTIONS = {
-    "Use intrusion detection signatures to block traffic at network boundaries.":
-        "Используйте сигнатуры обнаружения вторжений для блокировки трафика на границах сети.",
-    "Requiring proof of two or more pieces of evidence in order to authenticate a user.":
-        "Для аутентификации пользователя требуется подтверждение с помощью двух или более факторов.",
-}
+
+# Translate these phrases consistently when the English source uses the stated term.
+TERMINOLOGY = (
+    ("lateral movement", r"\bбоков(?:ое|ого|ому|ым|ом)\s+(?:движени|перемещени)(е|я|ю|ем|и)\b",
+     lambda m: {"е": "горизонтальное перемещение", "я": "горизонтального перемещения",
+                "ю": "горизонтальному перемещению", "ем": "горизонтальным перемещением",
+                "и": "горизонтальном перемещении"}[m[1].lower()]),
+    ("threat actor", r"\bакторы угроз\b", "субъекты угроз"),
+    ("hardening", r"\bзакаливани(е|я|ю|ем|и)\b",
+     lambda m: {"е": "усиление защиты", "я": "усиления защиты", "ю": "усилению защиты",
+                "ем": "усилением защиты", "и": "усилении защиты"}[m[1].lower()]),
+    ("malware", r"\bвредоносные программы и вредоносное программное обеспечение\b", "вредоносное ПО"),
+    ("credentials", r"\bкреденциал(ов|ам|ами|ах|ы)\b",
+     lambda m: {"ов": "учётных данных", "ам": "учётным данным", "ами": "учётными данными",
+                "ах": "учётных данных", "ы": "учётные данные"}[m[1].lower()]),
+    ("execut", r"\bудал[её]нной казни\b", "удалённого выполнения кода"),
+    ("execut", r"\bказн(ь|и|ью)\b",
+     lambda m: {"ь": "выполнение", "и": "выполнения", "ью": "выполнением"}[m[1].lower()]),
+    ("compromise", r"\bкомпромисс(?= в цепочке поставок)", "компрометация"),
+    ("call", r"\bпозвонить по телефону(?=\s*(?:\x60|\w+\(\)))", "вызвать"),
+)
 
 
 def load(path):
@@ -109,122 +97,155 @@ def digest(name, description):
     return hashlib.sha256((name + "\0" + description).encode()).hexdigest()
 
 
-def split(value):
+def protection(source):
+    linked = {match for _, description in source.values() for match in LINKED_NAME.findall(description)
+              if re.fullmatch(r"[A-Z][\w .+&-]{3,60}", match) and match not in {"Access", "Discovery", "Remote Services"}}
+    names = "|".join(re.escape(name) for name in sorted(set(PRODUCTS) | linked, key=lambda name: (-len(name), name)))
+    return re.compile("|".join((*MARKUP, rf"(?<![\w-])(?:{names})(?!\w)", *TECHNICAL)))
+
+
+def prepare(value, protect):
     secured = []
 
-    def protect(match):
-        number = len(secured)
+    def mask(match):
         secured.append(match[0])
-        return f"__{9000 + number}__"
+        return f"ZZ{9000 + len(secured) - 1}Q"
 
-    masked = PROTECTED.sub(protect, value)
-    return BREAK.split(masked), secured
+    masked = protect.sub(mask, value)
+    segments = []
+    for part in BREAK.split(masked):
+        prefix = LIST_PREFIX.match(part)[0]
+        body = part[len(prefix):].rstrip()
+        suffix = part[len(prefix) + len(body):]
+        translatable = re.search(r"[A-Za-z]", MARKER.sub("", body))
+        segments.append((prefix, body, suffix, bool(translatable)))
+    return segments, secured
 
 
-def protect_only(text):
-    return not re.search(r"[A-Za-z]", PLACEHOLDER.sub("", text))
+def acceptable(source, translation, markers):
+    if not translation or not re.search(r"[А-Яа-яЁё]", translation):
+        return False
+    if markers.findall(source) != markers.findall(translation):
+        return False
+    # Discard boundaries or punctuation that the model has attached inside another marker.
+    remainder = markers.sub("", translation)
+    if re.search(r"ZZ\s*\d{3,}|9\d{3}\s*Q|_{2,}", remainder):
+        return False
+    clean_source, clean_translation = markers.sub("", source), remainder
+    if len(clean_source.split()) >= 10 and len(clean_translation.split()) * 2 < len(clean_source.split()):
+        return False
+    return True
 
 
-def restore(value, secured):
-    return PLACEHOLDER.sub(lambda token: secured[int(token[0][2:-2]) - 9000], value)
+def clean_terms(english, translation):
+    def preserve_case(match):
+        corrected = replace(match) if callable(replace) else replace
+        return corrected.capitalize() if match[0][0].isupper() else corrected
+
+    for source, pattern, replace in TERMINOLOGY:
+        if source in english.lower():
+            translation = re.sub(pattern, preserve_case, translation, flags=re.IGNORECASE)
+    return translation
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, help="Directory containing the Argos model and SentencePiece data")
-    parser.add_argument("--check", action="store_true", help="Check coverage without using the model")
-    args = parser.parse_args()
+def restore(segments, secured, translations):
+    result = "".join(prefix + (translations.get(body, body) if needs_translation else body) + suffix
+                     for prefix, body, suffix, needs_translation in segments)
+    return MARKER.sub(lambda token: secured[int(token[1]) - 9000], result)
+
+
+def read_snapshot():
     previous = load(TARGET) if TARGET.exists() else {}
-    available = previous.get("entries", {}) if previous.get("format") == FORMAT else {}
-    source = records()
-    matches = {}
-    missing = []
-    for key, (name, description) in source.items():
-        hashed = digest(name, description)
-        if available.get(key, [""])[0] == hashed:
-            matches[key] = available[key]
-        else:
-            missing.append((key, hashed, name, description))
-    print(f"Русский справочник MITRE: {len(matches)}/{len(source)}, обновить: {len(missing)}", flush=True)
-    if not missing or args.check:
-        return int(bool(missing))
-    if not args.model:
-        parser.error("Для обновления переводов укажите --model.")
+    return previous.get("entries", {}) if previous.get("format") == FORMAT else {}
 
+
+def translate_missing(missing, model, protect):
     import ctranslate2 as ct
     import sentencepiece as spm
 
-    tokenizer = spm.SentencePieceProcessor(model_file=str(args.model / "sentencepiece.model"))
+    tokenizer = spm.SentencePieceProcessor(model_file=str(model / "sentencepiece.model"))
     threads = min(8, os.cpu_count() or 1)
-    translator = ct.Translator(str(args.model / "model"), compute_type="int8", inter_threads=2, intra_threads=max(1, threads // 2))
-    prepared = {}
-    all_parts = set()
-
-    def prepare(text):
-        if text in prepared:
-            return
-        parts, secured = split(text)
-        pieces = []
-        for part in parts:
-            prefix = LIST_PREFIX.match(part)[0]
-            body = part[len(prefix):].rstrip()
-            suffix = part[len(prefix) + len(body):]
-            if body and not protect_only(body):
-                pieces.append((prefix, body, suffix))
-                all_parts.add(body)
-            else:
-                pieces.append((part, "", ""))
-        prepared[text] = (pieces, secured)
-
-    for _, _, name, description in missing:
-        if name not in GLOSSARY:
-            prepare(name)
-        if description and description not in DESCRIPTIONS:
-            prepare(description)
-
-    def translate(parts):
-        encoded = [(text, tokenizer.encode(text, out_type=str)) for text in sorted(parts)]
+    translator = ct.Translator(str(model / "model"), compute_type="int8",
+                               inter_threads=2, intra_threads=max(1, threads // 2))
+    prepared = {text: prepare(text, protect) for text in set(missing)}
+    parts = {body for segments, _ in prepared.values() for _, body, _, needed in segments if needed}
+    def translate(texts, markers):
+        encoded = [(text, tokens) for text in sorted(texts)
+                   if len(tokens := tokenizer.encode(text, out_type=str)) <= 512]
         encoded.sort(key=lambda pair: len(pair[1]))
         result = {}
         for index in range(0, len(encoded), 320):
             batch = encoded[index:index + 320]
-            translated = translator.translate_batch([tokens for _, tokens in batch], beam_size=1,
-                                                    max_batch_size=24, max_input_length=512,
-                                                    max_decoding_length=512)
-            for (original, _), item in zip(batch, translated):
-                output = tokenizer.decode(item.hypotheses[0]).strip()
-                if output and PLACEHOLDER.findall(output) == PLACEHOLDER.findall(original):
-                    result[original] = output
-            if index % 1600 == 0:
-                print(f"Переведено фрагментов: {min(index + len(batch), len(encoded))}/{len(encoded)}", flush=True)
+            output = translator.translate_batch([tokens for _, tokens in batch], beam_size=2,
+                                                max_batch_size=24, max_input_length=512,
+                                                max_decoding_length=512)
+            for (source, _), item in zip(batch, output):
+                translation = tokenizer.decode(item.hypotheses[0]).strip()
+                if acceptable(source, translation, markers):
+                    result[source] = clean_terms(source, translation)
+            if index % 1600 == 0 or index + len(batch) == len(encoded):
+                print(f"Обработано фрагментов: {min(index + len(batch), len(encoded))}/{len(encoded)}", flush=True)
         return result
 
-    translated = translate(all_parts)
-    # Keep identifiers, commands and references verbatim, even when a model drops a placeholder.
-    fallback_parts = {part.strip() for text in all_parts - translated.keys()
-                      for part in PLACEHOLDER.split(text) if re.search(r"[a-zA-Z]", part)}
-    fallback = translate(fallback_parts) if fallback_parts else {}
+    translated = translate(parts, MARKER)
+    alternate = {MARKER.sub(r"[\1]", text): text for text in parts - translated.keys() if MARKER.search(text)}
+    if alternate:
+        for alternative, translation in translate(alternate, ALTERNATE).items():
+            canonical = ALTERNATE.sub(r"ZZ\1Q", translation)
+            original = alternate[alternative]
+            if acceptable(original, canonical, MARKER):
+                translated[original] = canonical
+    print(f"Фрагменты, сохранённые в оригинале после проверки: {len(parts - translated.keys())}/{len(parts)}", flush=True)
+    return {text: restore(segments, secured, translated) for text, (segments, secured) in prepared.items()}
 
-    def resolve(text):
-        if text in translated:
-            return translated[text]
-        pieces = re.split(f"({PLACEHOLDER.pattern})", text)
-        return "".join(re.sub(r"\S(?:[\s\S]*\S)?", lambda match: fallback.get(match[0], match[0]), part)
-                       if not PLACEHOLDER.fullmatch(part) else part for part in pieces)
 
-    def russian(text):
-        pieces, secured = prepared[text]
-        return restore("".join(before + (resolve(body) if body else "") + after for before, body, after in pieces), secured)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, help="Directory with the Argos model and SentencePiece data")
+    parser.add_argument("--check", action="store_true", help="Check the snapshot without using the model")
+    args = parser.parse_args()
+    source = records()
+    review = json.loads((DATA / "mitre-ru-reviewed.json").read_text(encoding="utf-8"))
+    names, descriptions = review["names"], review["descriptions"]
+    available = read_snapshot()
+    protect = protection(source)
+    entries = {}
+    missing = {}
 
-    for key, hashed, name, description in missing:
-        name_ru = GLOSSARY[name] if name in GLOSSARY else russian(name)
-        description_ru = DESCRIPTIONS.get(description)
-        if description_ru is None:
-            description_ru = russian(description) if description else ""
-        matches[key] = [hashed, name_ru, description_ru]
-    snapshot = json.dumps({"format": FORMAT, "entries": matches}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    for key, (name, description) in source.items():
+        hashed = digest(name, description)
+        previous = available.get(key)
+        cached = previous if previous and previous[0] == hashed else None
+        reviewed = descriptions.get(key)
+        reviewed_description = "\n".join(reviewed["lines"]) if reviewed and reviewed["source"] == hashed else None
+        localized_name = names.get(name, cached[1] if cached else None)
+        localized_body = reviewed_description if reviewed_description is not None else cached[2] if cached else None
+        if reviewed_description is None and cached:
+            revised = clean_terms(description, localized_body)
+            if revised != localized_body and Counter(protect.findall(revised)) == Counter(protect.findall(localized_body)):
+                localized_body = revised
+        if localized_name is None or (localized_body is None and description):
+            missing[key] = (localized_name, localized_body)
+        entries[key] = [hashed, localized_name, localized_body or ""]
+
+    print(f"Русский справочник MITRE: {len(entries) - len(missing)}/{len(entries)}, "
+          f"без русской записи: {len(missing)}", flush=True)
+    if args.check:
+        return int(bool(missing) or entries != available)
+    if missing:
+        if not args.model:
+            parser.error("Для обновления переводов укажите --model.")
+        texts = [source[key][index] for key, fields in missing.items()
+                 for index in (0, 1) if fields[index] is None and source[key][index]]
+        translations = translate_missing(texts, args.model, protect)
+        for key, fields in missing.items():
+            for index, field in enumerate(fields):
+                original = source[key][index]
+                if field is None and original:
+                    entries[key][index + 1] = translations[original]
+    snapshot = json.dumps({"format": FORMAT, "entries": entries}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     TARGET.write_bytes(gzip.compress(snapshot.encode(), compresslevel=9, mtime=0))
-    print(f"Записано {len(matches)} записей в {TARGET.name}", flush=True)
+    print(f"Записано {len(entries)} записей в {TARGET.name}", flush=True)
     return 0
 
 
