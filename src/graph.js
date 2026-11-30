@@ -6,7 +6,7 @@
   const captionCache = new Map();
   const lineHeight = 16;
   if (captionContext) captionContext.font = '600 12px system-ui, sans-serif';
-  const textWidth = value => captionContext?.measureText(value).width ?? Array.from(value).length * 12;
+  const fallbackTextWidth = value => captionContext?.measureText(value).width ?? Array.from(value).length * 12;
 
   function svg(tag, attributes = {}) {
     const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -171,7 +171,7 @@
     return { get zoom() { return position.zoom; }, zoomBy, worldAt, fit, center, reveal };
   }
 
-  function captionSize(caption, maxWidth) {
+  function captionSize(caption, maxWidth, textWidth) {
     const key = maxWidth + ':' + caption;
     if (captionCache.has(key)) return captionCache.get(key);
     const lines = [];
@@ -196,7 +196,7 @@
       }
       lines.push(line + (index < paragraphs.length - 1 ? '\n' : ''));
     });
-    const width = 16 + Math.ceil(Math.max(...lines.map(line => textWidth(line.trimEnd()))));
+    const width = 16 + Math.ceil(Math.max(...lines.map(textWidth)));
     const size = { lines, width, height: 8 + lines.length * lineHeight };
     if (captionCache.size >= 1500) captionCache.clear();
     captionCache.set(key, size);
@@ -234,7 +234,19 @@
     const labels = [];
     const hits = [];
     const handles = [];
-    const routes = GraphRoutes.layout(nodes, boxes, edgeLabel, captionSize, controls?.visible || (() => true));
+    // Measure with the same SVG font fallback and shaping as the visible labels.
+    const ruler = svg('g', { class: 'wire-label', visibility: 'hidden', 'aria-hidden': 'true' });
+    const rulerText = svg('text', { 'text-anchor': 'middle' });
+    const rulerRow = svg('tspan');
+    rulerText.append(rulerRow);
+    ruler.append(rulerText);
+    function textWidth(value) {
+      if (!ruler.parentNode) layer.append(ruler);
+      rulerRow.textContent = value;
+      return rulerRow.getComputedTextLength() || fallbackTextWidth(value);
+    }
+    const routes = GraphRoutes.layout(nodes, boxes, edgeLabel,
+      (caption, maxWidth) => captionSize(caption, maxWidth, textWidth), controls?.visible || (() => true));
 
     for (const route of routes) {
       const { node, edge, index, path, caption, parallel } = route;
