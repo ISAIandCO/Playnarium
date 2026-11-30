@@ -251,3 +251,16 @@ test('проверка называет ответ без условия, даж
   assert.ok(problems.some(issue => issue.message.includes('одинаковое условие')));
   assert.ok(problems.some(issue => issue.message.includes('«Признак 2»')));
 });
+
+test('смещение стрелки входит в схему и не меняет идентификатор прохождения', async () => {
+  const p = graph();
+  const assets = { css: '', script: '' };
+  const fingerprint = html => html.match(/"fingerprint":"([0-9a-f]+)"/)[1];
+  const automatic = await Export.make(p, catalog, assets);
+  p.nodes[0].edges[1].routeOffset = { x: -40, y: 63 };
+  const adjusted = await Export.make(p, catalog, assets);
+  assert.equal(fingerprint(adjusted), fingerprint(automatic));
+  assert.deepEqual(Export.importProject(adjusted), p);
+  assert.deepEqual(Model.routeOffset({ x: -21000, y: 4.8 }), { x: -12000, y: 5 });
+  assert.equal(Model.routeOffset({ x: Infinity, y: 0 }), undefined);
+});

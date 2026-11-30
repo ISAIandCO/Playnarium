@@ -622,3 +622,79 @@ test('пять отдельных условий с общей целью про
   await editor.getByRole('button', { name: /Нет перехода для отдельных ответов.*Признак 5/ }).click();
   assert.equal(await editor.getByRole('button', { name: 'Переходы', exact: true }).getAttribute('aria-pressed'), 'true');
 });
+
+test('привязка к сетке и ручное смещение линии работают при зуме и сохраняются', { timeout: 45000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1560, height: 1000 } });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-grid-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const p = Model.fresh('Сетка и стрелки');
+  const first = Model.newNode('action', 'Собрать материалы', 103, 143);
+  const last = Model.newNode('end', 'Записать результат', 584, 220);
+  first.instructions = 'Сохраните материалы проверки.';
+  last.instructions = 'Опишите итог.';
+  first.edges = [{ target: last.id, label: 'Готово' }];
+  p.start = first.id;
+  p.nodes = [first, last];
+  const source = path.join(dir, 'grid.json');
+  await fs.writeFile(source, JSON.stringify(p));
+
+  const editor = await context.newPage();
+  await editor.goto(editorUrl);
+  await chooseFile(editor, 'Открыть JSON / HTML', source);
+  await editor.getByRole('heading', { name: p.title }).waitFor();
+  const snap = editor.getByRole('button', { name: 'Привязка к сетке' });
+  const node = editor.getByRole('button', { name: first.title + ' · Действие', exact: true });
+  const nodePosition = () => node.evaluate(card => [card.offsetLeft, card.offsetTop]);
+  assert.equal(await snap.getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(await nodePosition(), [103, 143]);
+  await snap.click();
+  assert.equal(await snap.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await nodePosition(), [103, 143]);
+  await editor.getByRole('button', { name: 'Увеличить масштаб' }).click();
+  const box = await node.boundingBox();
+  await editor.mouse.move(box.x + 56, box.y + 33);
+  await editor.mouse.down();
+  await editor.mouse.move(box.x + 96, box.y + 70, { steps: 5 });
+  await editor.mouse.up();
+  assert.deepEqual(await nodePosition(), [140, 180]);
+
+  const hit = editor.getByRole('button', { name: /Переход из «Собрать материалы»/ });
+  await hit.press('Enter');
+  const handle = editor.getByRole('button', { name: 'Переместить линию' });
+  const pathData = () => hit.getAttribute('d');
+  const original = await pathData();
+  const button = await handle.boundingBox();
+  const x = button.x + button.width / 2;
+  const y = button.y + button.height / 2;
+  await editor.mouse.move(x, y);
+  await editor.mouse.down();
+  await editor.mouse.move(x + 40, y + 73, { steps: 5 });
+  await editor.mouse.up();
+  const adjusted = await pathData();
+  assert.notEqual(adjusted, original);
+
+  await editor.getByRole('button', { name: 'Отменить', exact: true }).click();
+  assert.equal(await pathData(), original);
+  await editor.getByRole('button', { name: 'Повторить', exact: true }).click();
+  assert.equal(await pathData(), adjusted);
+
+  const html = path.join(dir, 'grid.html');
+  await downloaded(editor, 'Экспорт HTML', html);
+  const saved = Export.importProject(await fs.readFile(html, 'utf8'));
+  assert.deepEqual(saved.nodes[0].edges[0].routeOffset, { x: 33, y: 61 });
+
+  const run = await context.newPage();
+  await run.goto(pathToFileURL(html).href);
+  await run.getByRole('tab', { name: 'Схема', exact: true }).click();
+  assert.equal(await run.locator('.wire-hit').getAttribute('d'), adjusted);
+  assert.equal(await run.locator('.wire-handle').count(), 0);
+
+  await hit.press('Shift+F10');
+  await editor.getByRole('menuitem', { name: 'Сбросить положение стрелки' }).click();
+  assert.equal(await pathData(), original);
+  await editor.reload();
+  assert.equal(await snap.getAttribute('aria-pressed'), 'true');
+});

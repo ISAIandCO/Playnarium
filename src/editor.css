@@ -88,7 +88,14 @@ legend { color: var(--muted); padding-inline: 5px; }
 .graph-bar, .connection-hint { display: flex; gap: 8px; padding: 9px; align-items: center; flex-wrap: wrap; min-height: 52px; }
 .graph-bar { border-bottom: 1px solid var(--stroke); }
 .connection-hint { justify-content: space-between; color: var(--accent); background: #1c393b; padding-left: 12px; }
-.graph-scroll { height: max(420px, calc(100vh - 230px)); border-radius: 0 0 11px 11px; background-color: #121b27; background-image: radial-gradient(circle, #354257 1px, transparent 1px); background-size: 21px 21px; }
+.graph-scroll {
+  height: max(420px, calc(100vh - 230px));
+  border-radius: 0 0 11px 11px;
+  background-color: #121b27;
+  background-image: radial-gradient(circle, #354257 1px, transparent 1px);
+  background-size: var(--grid-spacing, 20px) var(--grid-spacing, 20px);
+  background-position: var(--grid-x, -10px) var(--grid-y, -10px);
+}
 .canvas { position: relative; }
 .graph-empty { position: absolute; inset: 0; display: grid; place-content: center; color: var(--muted); text-align: center; padding: 14px; pointer-events: none; }
 .type-menu { position: relative; z-index: 2; }
@@ -201,3 +208,10 @@ dialog iframe { width: 100%; height: min(75vh, 760px); border: 0; display: block
 .test-row, .test-answers { min-width: 0; overflow-wrap: anywhere; }
 .test-answers button { min-height: 29px; text-align: start; }
 #branch-reset { color: var(--accent); }
+
+.graph-scroll.snap-grid { background-image: radial-gradient(circle, #53677f 1px, transparent 1px); }
+.grid-toggle[aria-pressed=true] { color: var(--accent); border-color: var(--accent); background: #1c3837; }
+.wire-handle { pointer-events: all; cursor: grab; fill: #1f2634; stroke: var(--amber); stroke-width: 2; }
+.wire-handle:focus-visible, .wire-handle:hover { fill: var(--amber); }
+.wire-handle-stem { stroke: var(--amber); stroke-width: 1.4; fill: none; }
+.graph-scroll.routing, .graph-scroll.routing .wire-handle { cursor: grabbing; }

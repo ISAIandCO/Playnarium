@@ -6,6 +6,8 @@
   const flash = document.querySelector('#flash');
   const draftKey = 'playnarium-editor:draft@1';
   const panelsKey = 'playnarium-editor:panels@1';
+  const gridKey = 'playnarium-editor:snap-grid@1';
+  const gridSize = 20;
   const catalogKey = 'playnarium-editor:attack@1';
   const filesLimit = 100 * 1024 * 1024;
   const assets = JSON.parse(document.querySelector('#runner-assets').textContent);
@@ -23,6 +25,8 @@
   let canvas = null;
   const cards = new Map();
   let graphBounds;
+  let snapToGrid = false;
+  let routeDrag;
   let nodeList = null;
   let nodeResults = null;
   let nodeCount;
@@ -53,6 +57,7 @@
       panels.properties = preference.properties !== false;
     }
   } catch {}
+  try { snapToGrid = localStorage.getItem(gridKey) === 'true'; } catch {}
   try {
     const saved = localStorage.getItem(draftKey);
     if (saved) savedDraft = Model.read(JSON.parse(saved));
@@ -124,6 +129,7 @@
 
   function openProject(next, ask = true) {
     if (ask && changes && !confirm('Текущий сценарий изменён. Сохраните JSON, если хотите сохранить копию. Заменить сценарий?')) return;
+    routeDrag?.(false);
     if (saveTimer) autoSave();
     p = next;
     history = EditorHistory.create(p);
@@ -298,13 +304,15 @@
     if (terms.length && !items.length) nodeResults.append(el('p', { class: 'muted search-empty' }, 'Совпадений нет.'));
   }
 
+  const positionOnGrid = value => Model.coordinate(snapToGrid ? Math.round(value / gridSize) * gridSize : value);
+
   function lines() {
     graphBounds = Graph.measure(cards);
     const visible = visibleGraph();
     const paths = Graph.draw(canvas.querySelector('svg'), visible.nodes, graphBounds,
       (node, edge) => edge === editedEdge ? 'editing' : node.id === selected || edge.target === selected ? 'active' : 'idle',
       { idle: '#72849c', active: '#62e3bd', editing: '#f7bd62' },
-      { select: editEdge, title: id => nodeById(id)?.title || 'Без названия', visible: visible.permits });
+      { select: editEdge, adjust: adjustRoute, title: id => nodeById(id)?.title || 'Без названия', visible: visible.permits });
     if (paths) graphBounds.set('', paths);
     Graph.resize(canvas, graphBounds, 960, 620);
   }
@@ -333,8 +341,8 @@
           const dy = (event.clientY - start.y) / camera.zoom;
           if (!moving && Math.hypot(dx, dy) < 5) return;
           moving = true;
-          node.x = Math.min(12000, Math.max(0, Math.round(start.left + dx)));
-          node.y = Math.min(12000, Math.max(0, Math.round(start.top + dy)));
+          node.x = positionOnGrid(start.left + dx);
+          node.y = positionOnGrid(start.top + dy);
           element.style.left = node.x + 'px';
           element.style.top = node.y + 'px';
           lines();
@@ -376,9 +384,9 @@
     p.nodes.forEach(node => {
       const column = groups.get(node.id) ?? 0;
       const y = nextRow.get(column) ?? 70;
-      node.x = Math.min(12000, 50 + column * 278);
-      node.y = Math.min(12000, y);
-      nextRow.set(column, y + boxes.get(node.id).height + 54);
+      node.x = positionOnGrid(50 + column * 278);
+      node.y = positionOnGrid(y);
+      nextRow.set(column, node.y + boxes.get(node.id).height + 54);
     });
     changed({ redraw: true });
     camera.fit();
@@ -386,9 +394,11 @@
 
   function createNode(type, from = null, point = null) {
     const previous = cards.get(from?.id || selected);
-    const { x, y } = point || (previous
+    const position = point || (previous
       ? { x: previous.offsetLeft + previous.offsetWidth + 68, y: previous.offsetTop }
       : camera.worldAt(52, 64));
+    const x = positionOnGrid(position.x);
+    const y = positionOnGrid(position.y);
     return from ? Model.normalizeNode({ ...from, id: Model.id(), x, y, edges: [] })
       : Model.newNode(type, Model.kinds[type], x, y);
   }
@@ -409,6 +419,81 @@
     changed({ redraw: true });
     renderInspector();
     camera.reveal(cards.get(node.id));
+  }
+
+  function moveRoute(edge, value) {
+    const offset = Model.routeOffset(value);
+    if ((edge.routeOffset?.x || 0) === (offset?.x || 0) && (edge.routeOffset?.y || 0) === (offset?.y || 0)) return false;
+    if (offset) edge.routeOffset = offset;
+    else delete edge.routeOffset;
+    lines();
+    return true;
+  }
+
+  function commitRoute() {
+    history.endGroup();
+    changed();
+    renderInspector();
+  }
+
+  function resetRoute(edge) {
+    if (moveRoute(edge, null)) commitRoute();
+  }
+
+  function adjustRoute(event, route) {
+    if (routeDrag || connectFrom) return;
+    const { edge, anchor, automatic } = route;
+    const original = edge.routeOffset;
+    const shift = (dx, dy) => moveRoute(edge, {
+      x: Math.max(12, anchor.x + dx) - automatic.x,
+      y: Math.max(12, anchor.y + dy) - automatic.y
+    });
+    if (event.type === 'keydown') {
+      const step = event.shiftKey ? 10 : 1;
+      const directions = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+      if (!Object.hasOwn(directions, event.key) && event.key !== 'Home') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Home') resetRoute(edge);
+      else if (shift(...directions[event.key])) commitRoute();
+      canvas.querySelector('.wire-handle')?.focus({ preventScroll: true });
+      return;
+    }
+
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const viewport = canvas.parentElement;
+    const { clientX, clientY, pointerId } = event;
+    const scope = new AbortController();
+    const options = { signal: scope.signal };
+    let moved = false;
+
+    viewport.focus({ preventScroll: true });
+    viewport.setPointerCapture(pointerId);
+    viewport.classList.add('routing');
+    routeDrag = end;
+
+    viewport.addEventListener('pointermove', move => {
+      if (move.pointerId !== pointerId) return;
+      const dx = move.clientX - clientX;
+      const dy = move.clientY - clientY;
+      if (!moved && Math.hypot(dx, dy) < 3) return;
+      moved = true;
+      shift(dx / camera.zoom, dy / camera.zoom);
+    }, options);
+    viewport.addEventListener('pointerup', up => { if (up.pointerId === pointerId) end(true); }, options);
+    viewport.addEventListener('pointercancel', cancel => { if (cancel.pointerId === pointerId) end(false); }, options);
+    viewport.addEventListener('lostpointercapture', lost => { if (lost.pointerId === pointerId) end(false); }, options);
+
+    function end(commit) {
+      scope.abort();
+      routeDrag = null;
+      viewport.classList.remove('routing');
+      if (viewport.hasPointerCapture(pointerId)) viewport.releasePointerCapture(pointerId);
+      if (!commit) moveRoute(edge, original);
+      else if (moved && (edge.routeOffset?.x !== original?.x || edge.routeOffset?.y !== original?.y)) commitRoute();
+    }
   }
 
   function editEdge(node, index) {
@@ -571,6 +656,8 @@
       listEditor('Переходы', 'Добавить переход', node.edges, () => ({ target: '', label: '', fallback: false, when: [], loopReason: '' }), (edge, refresh) => [
         field('Цель перехода', options(targets, edge.target, value => { edge.target = value; changed({ redraw: true }); })),
         textField('Подпись на схеме', edge.label || '', value => { edge.label = value; changed({ redraw: true }); }, { maxlength: 180 }),
+        edge === editedEdge && el('p', { class: 'muted' }, 'Перетащите маркер на схеме, чтобы сместить стрелку.'),
+        edge.routeOffset && button('Сбросить положение стрелки', () => resetRoute(edge), { class: 'plain' }),
         question && el('label', { class: 'choice' }, el('input', { type: 'checkbox', checked: edge.fallback, onchange: event => {
           edge.fallback = event.target.checked;
           changed({ redraw: true });
@@ -683,6 +770,13 @@
     try { localStorage.setItem(panelsKey, JSON.stringify(panels)); } catch {}
   }
 
+  function toggleGrid(button, viewport) {
+    snapToGrid = !snapToGrid;
+    button.setAttribute('aria-pressed', String(snapToGrid));
+    viewport.classList.toggle('snap-grid', snapToGrid);
+    try { localStorage.setItem(gridKey, String(snapToGrid)); } catch {}
+  }
+
   function editor() {
     heading = { title: el('h1'), draft: el('p', { class: 'muted' }),
       undo: button('Отменить', () => replay('undo'), { title: 'Ctrl+Z' }),
@@ -701,15 +795,19 @@
     const panel = el('section', { id: 'validation-panel', class: 'validation', tabindex: '-1', hidden: true });
     inspector = el('aside', { id: 'inspector-panel', class: 'inspector', 'aria-label': 'Свойства выбранного блока' });
     canvas = el('div', { class: 'canvas graph-canvas' });
-    const graphScroller = el('div', { class: 'graph-scroll graph-viewport', tabindex: '0', role: 'region', 'aria-label': 'Схема сценария' },
+    const graphScroller = el('div', { class: 'graph-scroll graph-viewport' + (snapToGrid ? ' snap-grid' : ''), tabindex: '0', role: 'region', 'aria-label': 'Схема сценария' },
       canvas, el('p', { class: 'graph-empty' }, 'Добавьте первый блок через «+ Блок» или откройте шаблон.'));
     const scale = el('span', { id: 'zoom-level' });
-    camera = Graph.camera(graphScroller, canvas, scale, graphPosition);
+    camera = Graph.camera(graphScroller, canvas, scale, graphPosition, gridSize);
+    const grid = button('Привязка к сетке', () => toggleGrid(grid, graphScroller), {
+      class: 'grid-toggle', 'aria-pressed': String(snapToGrid), title: 'Привязка блоков к сетке с шагом ' + gridSize
+    });
     Graph.contextMenu(graphScroller, (id, pointer, index) => {
       const node = nodeById(id);
       const edge = node?.edges[index];
       if (edge) return [
         ['Изменить переход', () => editEdge(node, index)],
+        ...(edge.routeOffset ? [['Сбросить положение стрелки', () => resetRoute(edge)]] : []),
         ...Object.entries(Model.kinds).filter(([type]) => type !== 'end')
           .map(([type, name]) => ['Вставить · ' + name, () => insertNode(node, edge, type)]),
         ['Показать ветку перехода', () => showBranch(node, edge)]
@@ -737,7 +835,7 @@
       el('div', {}, Object.entries(Model.kinds).map(([type, label]) => button(label, () => { typeMenu.open = false; addNode(type); })),
         button('Открыть типовой блок', () => { typeMenu.open = false; importBlock(); })));
     graphRoot = el('section', { class: 'graph' },
-      el('div', { class: 'graph-bar' }, typeMenu, button('Разложить', arrange, { id: 'arrange', title: 'Автоматически разложить блоки' }),
+      el('div', { class: 'graph-bar' }, typeMenu, grid, button('Разложить', arrange, { id: 'arrange', title: 'Автоматически разложить блоки' }),
         button('Вся схема', fullGraph, { id: 'branch-reset', hidden: true }),
         el('div', { class: 'zoom-control', 'aria-label': 'Масштаб' },
           button('−', () => camera.zoomBy(1 / 1.2), { 'aria-label': 'Уменьшить масштаб' }),
@@ -849,6 +947,7 @@
   }
 
   function switchView(next) {
+    routeDrag?.(false);
     view = next;
     document.querySelectorAll('[data-view]').forEach(item => item.setAttribute('aria-pressed', item.dataset.view === view ? 'true' : 'false'));
     heading = null;
@@ -868,6 +967,10 @@
   });
   document.addEventListener('keydown', event => {
     if (view !== 'editor' || dialog.open || event.target.closest('.graph-context')) return;
+    if (routeDrag) {
+      if (event.key === 'Escape') routeDrag(false);
+      return;
+    }
     if (event.key === 'Escape' && branch) {
       fullGraph();
       return;

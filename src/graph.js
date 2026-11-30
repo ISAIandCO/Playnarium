@@ -35,12 +35,18 @@
 
   const clampZoom = value => Math.max(.25, Math.min(1.5, value));
 
-  function camera(viewport, canvas, scale, position = { x: 0, y: 0, zoom: 1 }) {
+  function camera(viewport, canvas, scale, position = { x: 0, y: 0, zoom: 1 }, gridSize) {
     let drag = null;
 
     function draw() {
       const { x, y, zoom } = position;
       canvas.style.transform = 'translate(' + x + 'px, ' + y + 'px) scale(' + zoom + ')';
+      if (gridSize) {
+        const spacing = gridSize * zoom;
+        viewport.style.setProperty('--grid-spacing', spacing + 'px');
+        viewport.style.setProperty('--grid-x', (x % spacing - spacing / 2) + 'px');
+        viewport.style.setProperty('--grid-y', (y % spacing - spacing / 2) + 'px');
+      }
       const label = Math.round(zoom * 100) + '%';
       if (scale.textContent !== label) scale.textContent = label;
     }
@@ -227,6 +233,7 @@
     const lines = [];
     const labels = [];
     const hits = [];
+    const handles = [];
     const routes = GraphRoutes.layout(nodes, boxes, edgeLabel, captionSize, controls?.visible || (() => true));
 
     for (const route of routes) {
@@ -251,8 +258,21 @@
         hits.push(hit);
       }
       if (route.label) labels.push(labelFor(route, state, controls));
+      if (controls?.adjust && state === 'editing') {
+        const { x, y } = route.anchor;
+        const handleY = route.label ? route.label.y + route.label.height + 11 : y;
+        if (route.label) handles.push(svg('path', { class: 'wire-handle-stem',
+          d: 'M ' + x + ' ' + (handleY - 11) + ' V ' + handleY, 'aria-hidden': 'true' }));
+        const handle = svg('circle', { class: 'wire-handle', cx: x, cy: handleY, r: 8, tabindex: '0',
+          role: 'button', 'aria-label': 'Переместить линию', ...edgeAttributes(route) });
+        handle.append(svg('title'));
+        handle.firstChild.textContent = 'Перетащите для смещения линии. Стрелки перемещают её, Home возвращает автомаршрут.';
+        handle.addEventListener('pointerdown', event => controls.adjust(event, route));
+        handle.addEventListener('keydown', event => controls.adjust(event, route));
+        handles.push(handle);
+      }
     }
-    layer.replaceChildren(defs, ...lines, ...hits, ...labels);
+    layer.replaceChildren(defs, ...lines, ...hits, ...labels, ...handles);
 
     if (!routes.length) return null;
     const routeBounds = routes.map(route => route.bounds);
@@ -328,12 +348,12 @@
 
     viewport.addEventListener('contextmenu', event => {
       event.preventDefault();
-      open(event.target.closest('.graph-card, .wire-hit, .wire-label-hit') || viewport, event.button === 2 ? { x: event.clientX, y: event.clientY } : null);
+      open(event.target.closest('.graph-card, .wire-hit, .wire-label-hit, .wire-handle') || viewport, event.button === 2 ? { x: event.clientX, y: event.clientY } : null);
     });
     viewport.addEventListener('keydown', event => {
       if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
       event.preventDefault();
-      open(event.target.closest('.graph-card, .wire-hit, .wire-label-hit') || viewport, null);
+      open(event.target.closest('.graph-card, .wire-hit, .wire-label-hit, .wire-handle') || viewport, null);
     });
   }
 

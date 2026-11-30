@@ -27,6 +27,21 @@
   const attacks = value => [...new Set(list(value, 882).filter(item => typeof item === 'string' && Attack.idPattern.test(item)))];
   const id = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('');
   const coordinate = value => Number.isFinite(value) ? Math.max(0, Math.min(12000, Math.round(value))) : 0;
+  function routeOffset(raw) {
+    const clean = value => Number.isFinite(value) ? Math.max(-12000, Math.min(12000, Math.round(value))) : 0;
+    const x = clean(raw?.x);
+    const y = clean(raw?.y);
+    return x || y ? { x, y } : undefined;
+  }
+
+  function normalizeEdge(edge) {
+    const offset = routeOffset(edge?.routeOffset);
+    return {
+      target: token(edge?.target), label: text(edge?.label, 180), fallback: edge?.fallback === true,
+      when: list(edge?.when).map(token), loopReason: text(edge?.loopReason, 1000),
+      ...(offset ? { routeOffset: offset } : {})
+    };
+  }
 
   function safeUrl(value) {
     try {
@@ -67,10 +82,7 @@
       materials: list(node.materials).map(item => ({
         type: choose(materials, item?.type, 'note'), title: text(item?.title, 180), value: text(item?.value)
       })),
-      edges: list(node.edges, maxLinks).map(edge => ({
-        target: token(edge?.target), label: text(edge?.label, 180), fallback: edge?.fallback === true,
-        when: list(edge?.when).map(token), loopReason: text(edge?.loopReason, 1000)
-      })),
+      edges: list(node.edges, maxLinks).map(normalizeEdge),
       fields: list(node.fields, maxFields).map(item => ({
         id: token(item?.id), label: text(item?.label, 180), type: choose(fieldTypes, item?.type, 'text'),
         required: item?.required === true, choices: list(item?.choices).map(value => text(value, 180))
@@ -299,7 +311,7 @@
   }
 
   const api = { format, blockFormat, kinds, roles, severity, disposition, materials, fieldTypes, maxNodes, maxItems, maxLinks, maxFields, maxTests, maxTestSteps, maxFieldValue,
-    text, id, safeUrl, normalizeNode, normalizeTest, rolesFor, read, readBlock, newNode, fresh, key, isQuestion, matchingTransitions, transition, walk, validate };
+    text, id, safeUrl, coordinate, routeOffset, normalizeNode, normalizeTest, rolesFor, read, readBlock, newNode, fresh, key, isQuestion, matchingTransitions, transition, walk, validate };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.Model = api;
 }());

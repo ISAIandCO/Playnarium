@@ -127,9 +127,13 @@
 
       let top = bandTop;
       for (const [index, route] of routes.entries()) {
-        const y = top + laneSize(route) / 2;
         const rank = !loop && centerY(source) < centerY(target) ? routes.length - 1 - index : index;
-        const x = centerX + sideSpacing * rank;
+        const automatic = { x: centerX + sideSpacing * rank, y: top + laneSize(route) / 2 };
+        const offset = route.edge.routeOffset;
+        const x = offset ? Math.max(12, automatic.x + offset.x) : automatic.x;
+        const y = offset ? Math.max(12, automatic.y + offset.y) : automatic.y;
+        route.anchor = { x, y };
+        route.automatic = automatic;
         route.path = curve(group, route, x, y);
         route.parallel = routes.length > 1;
         if (route.label) {
