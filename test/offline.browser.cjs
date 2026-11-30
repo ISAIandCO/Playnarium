@@ -38,7 +38,7 @@ async function addBlock(page, type) {
 test('файловый редактор и плейбук работают в офлайн-браузере', { timeout: 45000 }, async t => {
   const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
   t.after(() => browser.close());
-  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1520, height: 900 } });
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, colorScheme: 'light', viewport: { width: 1520, height: 900 } });
   const network = [];
   context.on('request', request => { if (/^https?:/.test(request.url())) network.push(request.url()); });
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-test-'));
@@ -48,7 +48,20 @@ test('файловый редактор и плейбук работают в о
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(editorUrl);
   await page.getByRole('heading', { name: 'Новый плейбук', exact: true }).waitFor();
-  assert.match(await page.locator('link[rel="icon"]').getAttribute('href'), /^data:image\/png;base64,/);
+  const icon = await page.locator('link[rel="icon"]').getAttribute('href');
+  assert.match(icon, /^data:image\/png;base64,/);
+  const theme = page.getByLabel('Тема', { exact: true });
+  assert.equal(await theme.inputValue(), 'auto');
+  const lightBackground = await page.locator('body').evaluate(body => getComputedStyle(body).backgroundColor);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const darkBackground = await page.locator('body').evaluate(body => getComputedStyle(body).backgroundColor);
+  assert.notEqual(darkBackground, lightBackground);
+  await theme.selectOption('light');
+  assert.equal(await page.locator('body').evaluate(body => getComputedStyle(body).backgroundColor), lightBackground);
+  await page.reload();
+  assert.equal(await theme.inputValue(), 'light');
+  await theme.selectOption('dark');
+  assert.equal(await page.locator('body').evaluate(body => getComputedStyle(body).backgroundColor), darkBackground);
   assert.equal(await page.locator('.graph-node').count(), 0);
   await page.getByRole('button', { name: 'Шаблоны', exact: true }).click();
   assert.equal(await page.locator('.template-card').count(), 15);
@@ -79,6 +92,7 @@ test('файловый редактор и плейбук работают в о
   await page.getByRole('searchbox', { name: 'Поиск по ATT&CK' }).fill('T1110.001');
   await page.getByRole('button', { name: 'Привязать T1110.001', exact: true }).click();
   await page.getByRole('button', { name: 'Подобрать защитные меры' }).click();
+  assert.doesNotMatch(await page.locator('dialog .catalog-list').innerText(), /\bfalse\b/);
   await page.getByRole('button', { name: 'Добавить M1027', exact: true }).click();
   await page.getByRole('button', { name: 'Добавить M1032', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Поиск защитных мер' }).fill('D3-MFA');
@@ -92,6 +106,7 @@ test('файловый редактор и плейбук работают в о
   await addBlock(page, 'Итог');
   await page.getByLabel('Название блока').fill('Зафиксировать результат');
   await page.getByLabel('Инструкция', { exact: true }).fill('Передать отчёт');
+  await page.getByLabel('Критичность', { exact: true }).selectOption('critical');
   await page.locator('.step-list button').filter({ hasText: 'Первичный триаж' }).click();
   await page.getByRole('button', { name: 'Переходы', exact: true }).click();
   await page.getByRole('button', { name: 'Добавить переход', exact: true }).click();
@@ -101,6 +116,10 @@ test('файловый редактор и плейбук работают в о
   await page.getByRole('button', { name: 'Предпросмотр', exact: true }).click();
   const preview = page.frameLocator('iframe');
   await preview.getByRole('heading', { name: 'Офлайн-триаж' }).waitFor();
+  const previewTheme = preview.getByLabel('Тема', { exact: true });
+  assert.equal(await previewTheme.inputValue(), 'dark');
+  await previewTheme.selectOption('light');
+  assert.equal(await previewTheme.inputValue(), 'light');
   await preview.getByRole('tab', { name: 'Схема', exact: true }).click();
   await preview.getByRole('button', { name: 'Первичный триаж · Текущий этап' }).waitFor();
   assert.equal(await preview.locator('.diagram-wires .wire').count(), 1);
@@ -120,6 +139,7 @@ test('файловый редактор и плейбук работают в о
   run.on('pageerror', error => errors.push(error.message));
   await run.goto(pathToFileURL(html).href);
   assert.equal(await run.evaluate(() => document.contentType), 'text/html');
+  assert.equal(await run.locator('link[rel="icon"]').getAttribute('href'), icon);
   await run.getByRole('heading', { name: 'Первичный триаж' }).waitFor();
   const measures = run.locator('.defense-list');
   assert.equal(await measures.evaluate(element => element.open), false);
@@ -139,6 +159,18 @@ test('файловый редактор и плейбук работают в о
   assert.doesNotMatch(russian, /шпон|ч[её]рн[а-яё]* спис[а-яё]* NIST/iu);
   assert.equal(await passwords.getByRole('link', { name: 'Pwned Passwords', exact: true }).getAttribute('href'), 'https://haveibeenpwned.com/Passwords');
   await run.getByLabel('Наблюдения и комментарии').fill('Язык не сбрасывает заметки');
+  const runTheme = run.getByLabel('Тема', { exact: true });
+  await runTheme.selectOption('dark');
+  const severity = run.getByLabel('Критичность по оценке аналитика');
+  for (const mode of ['dark', 'light']) {
+    await runTheme.selectOption(mode);
+    const palette = new Set();
+    for (const level of ['info', 'low', 'medium', 'high', 'critical']) {
+      await severity.selectOption(level);
+      palette.add(await severity.evaluate(select => getComputedStyle(select).backgroundColor));
+    }
+    assert.equal(palette.size, 5);
+  }
   const runLanguage = run.getByRole('group', { name: 'Язык материалов MITRE' });
   await runLanguage.getByRole('button', { name: 'US', exact: true }).click();
   assert.match(await passwords.locator('.mitre-prose.mitre-us').innerText(), /Have I Been Pwned/);
@@ -151,6 +183,8 @@ test('файловый редактор и плейбук работают в о
   await run.getByLabel('Наблюдения и комментарии').fill('Проверено. <img src="https://example.org/observe">');
   await run.getByRole('button', { name: 'Продолжить', exact: true }).click();
   await run.getByRole('heading', { name: 'Зафиксировать результат', exact: true }).waitFor();
+  assert.equal(await run.locator('.run-outcome .severity-badge').getAttribute('data-severity'), 'critical');
+  assert.equal(await runTheme.inputValue(), 'light');
   await run.getByRole('button', { name: 'Назад', exact: true }).click();
   assert.match(await run.getByLabel('Наблюдения и комментарии').inputValue(), /^Проверено/);
   await run.getByRole('button', { name: 'Продолжить', exact: true }).click();
@@ -171,6 +205,8 @@ test('файловый редактор и плейбук работают в о
   await run.waitForFunction(() => document.querySelector('.run-meta input').value === 'SOC-01');
   await run.getByRole('tab', { name: 'Схема', exact: true }).click();
   await run.getByRole('button', { name: 'Зафиксировать результат · Текущий итог' }).waitFor();
+  assert.doesNotMatch(await run.locator('.diagram-info').innerText(), /\bfalse\b/);
+  assert.match(await run.locator('.diagram-info .severity-badge').innerText(), /Критическая/);
   assert.equal(await run.locator('.diagram-wires .wire.taken').count(), 1);
 
   await chooseFile(page, 'Открыть JSON / HTML', html);

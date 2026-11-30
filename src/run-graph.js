@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const { el, button } = UI;
+  const { el, replace, button, severityBadge } = UI;
 
   function create(playbook, nodes, stages) {
     const roles = Model.rolesFor(playbook);
@@ -23,8 +23,9 @@
       cards.get(inspected)?.setAttribute('aria-pressed', 'false');
       inspected = node.id;
       cards.get(inspected).setAttribute('aria-pressed', 'true');
-      info.replaceChildren(el('h3', {}, node.title),
+      replace(info, el('h3', {}, node.title),
         el('p', { class: 'muted' }, Model.kinds[node.type] + ' · ' + roles[node.role]),
+        node.type === 'end' && el('p', { class: 'run-outcome' }, Model.disposition[node.outcome], severityBadge(node.severity)),
         node.instructions && el('p', { class: 'prose' }, node.instructions),
         node.criteria && el('div', {}, el('strong', {}, 'Критерии решения'), el('p', { class: 'prose' }, node.criteria)),
         node.edges.length > 0 && el('ul', { 'aria-label': 'Исходящие переходы' }, node.edges.map(edge => {
@@ -55,7 +56,7 @@
       inspected = null;
       const label = Graph.edgeLabel(node, edge);
       const condition = Graph.edgeCondition(node, edge);
-      info.replaceChildren(el('h3', {}, label || 'Переход'),
+      replace(info, el('h3', {}, label || 'Переход'),
         condition && condition !== label && el('p', { class: 'prose' }, condition),
         el('p', { class: 'muted' }, node.title + ' → ' + nodes.get(edge.target).title));
     }
@@ -88,7 +89,7 @@
     return { element, show() {
       const boxes = Graph.measure(cards);
       const paths = Graph.draw(layer, playbook.nodes, boxes, (_node, edge) => next.has(edge) ? 'next' : followed.has(edge) ? 'taken' : 'idle',
-        { idle: '#697b8a', taken: '#0b6955', next: '#255bbe' }, { select: inspectEdge, title: id => nodes.get(id).title });
+        { idle: 'var(--wire-idle)', taken: 'var(--accent)', next: 'var(--next)' }, { select: inspectEdge, title: id => nodes.get(id).title });
       if (paths) boxes.set('', paths);
       Graph.resize(canvas, boxes);
       camera.fit();

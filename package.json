@@ -1,6 +1,6 @@
 {
   "name": "playnarium",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "description": "Автономный конструктор плейбуков реагирования на инциденты ИБ",
   "license": "GPL-3.0-only",

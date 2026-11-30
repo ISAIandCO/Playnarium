@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const { el, button, field, link, json, download, pick, attackEntry, attackState, mitreLanguage, mitreText } = UI;
+  const { el, replace, button, field, link, json, download, pick, attackEntry, attackState, mitreLanguage, mitreText, severityField } = UI;
   const app = document.querySelector('#app');
   const dialog = document.querySelector('#dialog');
   const flash = document.querySelector('#flash');
@@ -202,7 +202,7 @@
   async function publish(preview = false) {
     try {
       if (!exportReady()) return;
-      const html = await ExportPlaybook.make(p, catalog, assets, d3fend);
+      const html = await ExportPlaybook.make(p, catalog, assets, d3fend, preview ? document.documentElement.dataset.theme : undefined);
       if (preview) {
         const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
         modal('Предварительный просмотр', el('iframe', { src: url, title: 'Интерактивный плейбук', sandbox: 'allow-scripts allow-downloads allow-modals' }));
@@ -326,7 +326,7 @@
     const visible = visibleGraph();
     const paths = Graph.draw(canvas.querySelector('svg'), visible.nodes, graphBounds,
       (node, edge) => edge === editedEdge ? 'editing' : node.id === selected || edge.target === selected ? 'active' : 'idle',
-      { idle: '#72849c', active: '#62e3bd', editing: '#f7bd62' },
+      { idle: 'var(--wire-idle)', active: 'var(--accent)', editing: 'var(--amber)' },
       { select: editEdge, adjust: adjustRoute, title: id => nodeById(id)?.title || 'Без названия', visible: visible.permits });
     if (paths) graphBounds.set('', paths);
     Graph.resize(canvas, graphBounds, 960, 620);
@@ -628,7 +628,7 @@
       area('Критерии решения', node.criteria, value => { node.criteria = value; changed(); }, 3),
       node.type === 'end' ? el('div', { class: 'split-fields' },
         field('Результат', options(Model.disposition, node.outcome, value => { node.outcome = value; changed(); })),
-        field('Критичность', options(Model.severity, node.severity, value => { node.severity = value; changed(); })))
+        severityField('Критичность', node.severity, value => { node.severity = value; changed(); }))
         : textField('Промежуточный результат', node.waypoint, value => { node.waypoint = value; changed(); }, { maxlength: 1000 }),
       (checklist || question) && listEditor(checklist ? 'Пункты проверок' : 'Варианты ответа', checklist ? 'Добавить пункт' : 'Добавить вариант', node.items,
         () => ({ id: Model.id(), label: '', required: false }), item => [
@@ -962,7 +962,7 @@
         terms.every(term => [item.id, item.name, item.description, item.ru?.name, item.ru?.description].join(' ').toLowerCase().includes(term)));
       const saved = new Set(node?.materials.map(item => item.url));
       const visible = matches.slice(page * 20, (page + 1) * 20);
-      items.replaceChildren(el('p', { class: 'muted' }, matches.length ? 'Найдено: ' + matches.length : 'Подходящие меры не найдены. Попробуйте весь справочник или измените запрос.'),
+      replace(items, el('p', { class: 'muted' }, matches.length ? 'Найдено: ' + matches.length : 'Подходящие меры не найдены. Попробуйте весь справочник или измените запрос.'),
         ...visible.map(item => el('div', { class: 'catalog-row' },
           el('details', { class: 'attack-entry' }, el('summary', {}, el('code', {}, item.id), ' · ', mitreText(item.name, item.ru?.name)),
             el('p', { class: 'muted' }, item.kind === 'D3FEND' ? 'D3FEND · сопоставления через артефакты' : item.kind),
@@ -1063,6 +1063,6 @@
   document.querySelector('#import').addEventListener('click', openFile);
   document.querySelector('#save').addEventListener('click', saveProject);
   document.querySelector('#export').addEventListener('click', () => publish());
-  document.querySelector('.top-actions').append(mitreLanguage());
+  document.querySelector('.top-actions').append(mitreLanguage(), Theme.control());
   switchView('editor');
 }());

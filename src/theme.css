@@ -1,0 +1,40 @@
+:root { color-scheme: light dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+.theme-control { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 650; }
+.theme-control select { width: auto; min-height: 30px; padding: 3px 6px; }
+
+[data-severity="info"] {
+  --severity-ink: light-dark(#174985, #b5d5ff);
+  --severity-background: light-dark(#e2eeff, #233b59);
+}
+[data-severity="low"] {
+  --severity-ink: light-dark(#1a5b38, #a4e7b9);
+  --severity-background: light-dark(#e3f4e9, #1d4235);
+}
+[data-severity="medium"] {
+  --severity-ink: light-dark(#664a06, #f8dc89);
+  --severity-background: light-dark(#fbefc6, #48391d);
+}
+[data-severity="high"] {
+  --severity-ink: light-dark(#923807, #ffc097);
+  --severity-background: light-dark(#ffeadb, #542f22);
+}
+[data-severity="critical"] {
+  --severity-ink: light-dark(#991530, #ffb6c1);
+  --severity-background: light-dark(#ffe3e8, #55263a);
+}
+
+.severity-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.severity-badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.severity-badge,
+.severity-select[data-severity]:not([data-severity=""]) { color: var(--severity-ink); background: var(--severity-background); }
+.severity-select option { color: var(--text, var(--ink)); background: var(--surface, var(--paper)); }

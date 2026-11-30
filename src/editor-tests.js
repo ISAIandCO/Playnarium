@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const { el, button, field } = UI;
+  const { el, replace, button, field } = UI;
 
   function open(playbook, modal, changed) {
     const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
@@ -11,7 +11,7 @@
     let results;
 
     function list() {
-      box.replaceChildren(
+      replace(box,
         el('p', { class: 'muted' }, 'Тест проверяет маршрут по заданным ответам и сравнивает итог с ожидаемым. Действия и чек-листы проходят автоматически.'),
         el('div', { class: 'toolbar' },
           button('Новый тест', () => edit(), { class: 'primary', disabled: tests.length >= Model.maxTests || !outcomes.length }),
@@ -41,7 +41,7 @@
       function render() {
         const result = TestCases.run(playbook, draft);
         const message = result.kind === 'complete' ? 'Фактический итог · ' + titleOf(result.actual) : result.message;
-        box.replaceChildren(
+        replace(box,
           field('Название теста', el('input', { value: draft.name, maxlength: 150, oninput: event => {
             draft.name = event.target.value;
             updateSave();

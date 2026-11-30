@@ -20,7 +20,7 @@
     return M.read(data.playbook);
   }
 
-  async function make(input, catalog, assets, d3fend) {
+  async function make(input, catalog, assets, d3fend, previewTheme) {
     const playbook = M.read(input);
     const errors = M.validate(playbook, catalog).filter(issue => issue.level === 'error');
     if (errors.length) throw new Error('Исправьте ошибки в сценарии перед экспортом.');
@@ -37,10 +37,13 @@
     const defenses = [...(catalog.mitigations || []), ...(d3fend?.entries || [])].filter(entry => urls.has(entry.url));
     const payload = { format: 'playnarium-html@1', playbook, fingerprint, catalog: { version: catalog.version, entries, defenses } };
     const script = assets.script.replace(/<\/script/gi, '<\\/script');
-    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-    return '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+    const theme = previewTheme === 'light' || previewTheme === 'dark' ? ' data-theme="' + previewTheme + '"' : '';
+    return '<!doctype html><html lang="ru"' + theme + '><head><meta charset="utf-8">'
       + '<meta name="viewport" content="width=device-width, initial-scale=1">'
       + '<meta http-equiv="Content-Security-Policy" content="' + policy + '"><meta name="referrer" content="no-referrer">'
+      + (assets.icon ? '<link rel="icon" type="image/png" href="' + escapeHtml(assets.icon) + '">' : '')
+      + (assets.theme ? '<script>' + assets.theme.replace(/<\/script/gi, '<\\/script') + dataEnd : '')
       + '<title>' + escapeHtml(playbook.title || 'Playnarium') + '</title><style>' + assets.css + '</style></head>'
       + '<body class="runner"><main id="run-root"></main><noscript>Для прохождения плейбука включите JavaScript в браузере.</noscript>'
       + dataMarker + toJson(payload) + dataEnd + '<script>' + script + dataEnd + '</body></html>';

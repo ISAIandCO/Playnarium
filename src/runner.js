@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const { el, button, field, link, download, json, pick, attackEntry, mitreLanguage, mitreText } = UI;
+  const { el, button, field, link, download, json, pick, attackEntry, mitreLanguage, mitreText, severityBadge, severityField } = UI;
   const root = document.querySelector('#run-root');
   const payload = JSON.parse(document.querySelector('#playnarium-data').textContent);
   const p = Model.read(payload.playbook);
@@ -101,8 +101,7 @@
     const metadata = el('section', { class: 'run-meta', 'aria-label': 'Карточка прохождения' },
       field('Инцидент / тикет', el('input', { maxlength: 300, value: session.incident, oninput: event => { session.incident = event.target.value; persist(); } })),
       field('Аналитик', el('input', { maxlength: 300, value: session.analyst, oninput: event => { session.analyst = event.target.value; persist(); } })),
-      field('Критичность по оценке аналитика', el('select', { onchange: event => { session.severity = event.target.value; persist(); } },
-        Object.entries({ '': 'Не определена', ...Model.severity }).map(([id, title]) => el('option', { value: id, selected: id === session.severity }, title)))));
+      severityField('Критичность по оценке аналитика', session.severity, value => { session.severity = value; persist(); }, true));
     const progress = el('aside', { class: 'run-history', 'aria-label': 'Ход прохождения' },
       el('h2', {}, 'Маршрут'), el('p', { class: 'muted' }, 'Выполнено этапов: ' + session.stages.filter(step => step.finishedAt).length),
       el('ol', {}, session.stages.map((step, i) => {
@@ -165,7 +164,7 @@
       el('div', { class: 'run-stage-meta' }, el('span', {}, 'Этап ' + session.stages.length),
         el('span', { class: 'tag ' + (node.role === 'approval' ? 'amber' : '') }, roles[node.role])),
       heading,
-      node.type === 'end' && el('p', { class: 'run-outcome' }, Model.disposition[node.outcome] + ' · ' + Model.severity[node.severity]),
+      node.type === 'end' && el('p', { class: 'run-outcome' }, Model.disposition[node.outcome], severityBadge(node.severity)),
       el('p', { class: 'prose' }, node.instructions),
       node.criteria && el('section', { class: 'criteria' }, el('h3', {}, 'Критерии решения'), el('p', { class: 'prose' }, node.criteria)),
       node.materials.filter(material => material.type !== 'defense').map(material => el('section', { class: 'material ' + material.type },
@@ -248,7 +247,8 @@
 
     root.replaceChildren(
       el('header', { class: 'run-header' }, el('div', { class: 'run-brand-row' },
-        el('p', { class: 'brand' }, 'Playnarium'), mitreLanguage()), el('h1', {}, p.title), p.summary && el('p', { class: 'prose muted' }, p.summary)),
+        el('p', { class: 'brand' }, 'Playnarium'), el('div', { class: 'run-preferences' }, mitreLanguage(), Theme.control())),
+      el('h1', {}, p.title), p.summary && el('p', { class: 'prose muted' }, p.summary)),
       tabs, passPanel, graphPanel,
       el('details', { class: 'run-details' }, el('summary', {}, 'Источники и Enterprise ATT&CK ' + payload.catalog.version),
         p.attack.map(id => attackEntry(id, entries)),

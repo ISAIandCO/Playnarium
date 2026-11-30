@@ -1,5 +1,8 @@
 (function () {
   'use strict';
+  const children = contents => contents.flat(Infinity).filter(value => value != null && typeof value !== 'boolean');
+  const replace = (element, ...contents) => element.replaceChildren(...children(contents));
+
   function el(tag, options = {}, ...contents) {
     const element = document.createElement(tag);
     for (const [key, value] of Object.entries(options)) {
@@ -9,12 +12,22 @@
       else if (key === 'checked' || key === 'selected' || key === 'disabled' || key === 'value') element[key] = value;
       else element.setAttribute(key, value === true ? '' : value);
     }
-    element.append(...contents.flat(Infinity).filter(value => value != null && value !== false));
+    element.append(...children(contents));
     return element;
   }
 
   const button = (text, action, options = {}) => el('button', { type: 'button', onclick: action, ...options }, text);
   const field = (label, input, hint) => el('label', { class: 'field' }, el('span', {}, label), input, hint && el('small', {}, hint));
+
+  const severityBadge = level => el('span', { class: 'severity-badge', 'data-severity': level }, Model.severity[level]);
+  function severityField(label, level, update, optional = false) {
+    const choices = optional ? { '': 'Не определена', ...Model.severity } : Model.severity;
+    return field(label, el('select', { class: 'severity-select', 'aria-label': label, 'data-severity': level, onchange: event => {
+      const { value } = event.target;
+      event.target.dataset.severity = value;
+      update(value);
+    } }, Object.entries(choices).map(([id, title]) => el('option', { value: id, selected: id === level }, title))));
+  }
   const link = (text, url) => {
     const safe = Model.safeUrl(url);
     return safe ? el('a', { href: safe, target: '_blank', rel: 'noopener noreferrer' }, text) : el('span', {}, text);
@@ -104,5 +117,5 @@
       entry && link('Открыть на MITRE ATT&CK ↗', entry.url));
   }
 
-  globalThis.UI = { el, button, field, link, download, json, pick, attackState, attackEntry, mitreLanguage, mitreText };
+  globalThis.UI = { el, replace, button, field, link, download, json, pick, attackState, attackEntry, mitreLanguage, mitreText, severityBadge, severityField };
 }());
