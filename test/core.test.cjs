@@ -1,0 +1,119 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { gunzipSync } = require('node:zlib');
+const path = require('node:path');
+const Model = require('../src/model.js');
+const Attack = require('../src/attack.js');
+const Session = require('../src/session.js');
+const Export = require('../src/export.js');
+const Templates = require('../data/templates.js');
+const catalog = Attack.normalize(JSON.parse(gunzipSync(fs.readFileSync(path.join(__dirname, '../data/enterprise-attack.json.gz')))));
+
+function graph() {
+  const p = Model.fresh('Проверка');
+  const [question, normal] = p.nodes;
+  const exception = Model.newNode('end', 'Эскалация');
+  question.type = 'multiple';
+  question.instructions = 'Выберите признаки';
+  normal.instructions = 'Обычное завершение';
+  exception.instructions = 'Передать L2';
+  question.items = [{ id: 'one', label: 'Признак 1' }, { id: 'two', label: 'Признак 2' }];
+  question.edges = [{ target: normal.id, fallback: true }, { target: exception.id, when: ['one', 'two'] }];
+  p.nodes.push(exception);
+  return Model.read(p);
+}
+
+test('официальная база и все 15 шаблонов корректны', () => {
+  assert.equal(catalog.version, '20.1');
+  assert.equal(catalog.entries.length, 882);
+  assert.equal(Templates.list.length, 15);
+  assert.ok(Attack.search(catalog, 'PowerShell').some(item => item.id === 'T1059.001'));
+  assert.ok(catalog.entries.some(item => item.status === 'revoked' && item.replacedBy));
+  assert.ok(catalog.entries.some(item => item.status === 'deprecated'));
+  for (const template of Templates.list) {
+    const p = Templates.open(template.id);
+    assert.deepEqual(Model.validate(p, catalog), [], template.title);
+    assert.ok(p.sources.length >= 5, template.title);
+    assert.equal(p.nodes.filter(node => node.type === 'end').length, 3, template.title);
+  }
+});
+
+test('точное сочетание ответов, ветка «Иначе» и независимость от порядка выбора', () => {
+  const p = graph();
+  const [question, normal, exception] = p.nodes;
+  assert.deepEqual(Model.validate(p, catalog), []);
+  assert.equal(Model.transition(question, ['one']).target, normal.id);
+  assert.equal(Model.transition(question, ['two', 'one']).target, exception.id);
+  question.edges.shift();
+  assert.ok(Model.validate(p).some(item => item.message.includes('Часть ответов')));
+});
+
+test('недостижимость, отсутствующие переходы, тупики и циклы', () => {
+  const p = graph();
+  const [question, normal] = p.nodes;
+  question.edges[0].target = question.id;
+  assert.ok(Model.validate(p).some(item => item.message.includes('Обнаружен цикл')));
+  question.edges[0].loopReason = 'Повтор после запроса данных.';
+  assert.equal(Model.validate(p).some(item => item.message.includes('Обнаружен цикл')), false);
+  assert.ok(Model.validate(p).some(item => item.node === normal.id && item.message.includes('недостижим')));
+  question.edges[1].target = 'missing';
+  const problems = Model.validate(p);
+  assert.ok(problems.some(item => item.message.includes('удалён')));
+  assert.ok(problems.some(item => item.message.includes('нет пути')));
+});
+
+test('переходы и состояние возвращаются только для той же редакции', () => {
+  const p = graph();
+  const state = Session.start(p, 'version-hash');
+  assert.throws(() => Session.advance(state, p), /Выберите ответ/);
+  state.stages[0].answers = ['one', 'two'];
+  Session.advance(state, p);
+  const digest = JSON.parse(JSON.stringify(state));
+  assert.deepEqual(Session.restore(digest, p, 'version-hash'), digest);
+  assert.throws(() => Session.restore(digest, p, 'new-hash'), /другой редакции/);
+  assert.throws(() => Session.restore({ ...digest, stages: [{ ...digest.stages[0], answers: ['incorrect'] }, digest.stages[1]] }, p, 'version-hash'), /неизвестный/);
+  Session.back(state, 0);
+  assert.deepEqual(state.stages[0].answers, ['one', 'two']);
+  assert.equal(state.stages[0].finishedAt, '');
+  state.stages[0].answers = ['one'];
+  Session.advance(state, p);
+  Session.advance(state, p);
+  assert.equal(Session.report(state, p, '20.1').outcome.recorded, true);
+});
+
+test('редактируемый HTML сохраняет исходный граф и экранирует текст', async () => {
+  const p = graph();
+  const payload = '</script><img src=https://example.org onerror=alert(1)>';
+  p.title = payload;
+  p.nodes[0].instructions = payload;
+  p.nodes[0].x = 229;
+  p.attack = ['T1059.001'];
+  const html = await Export.make(p, catalog, { css: '', script: '' });
+  assert.equal(html.includes(payload), false);
+  assert.deepEqual(Export.importProject(html), p);
+  assert.throws(() => Export.importProject('<html></html>'), /отсутствуют данные/);
+  assert.equal(Model.safeUrl('javascript:alert(1)'), '');
+  assert.equal(Model.safeUrl('https://user:pass@example.org'), '');
+});
+
+test('импорт официального STIX хранит отзыв и ссылку на замену', () => {
+  const reference = id => [{ source_name: 'mitre-attack', external_id: id }];
+  const stix = {
+    type: 'bundle',
+    objects: [
+      { type: 'x-mitre-collection', name: 'Enterprise ATT&CK', spec_version: '2.1', x_mitre_version: '21.0' },
+      { type: 'x-mitre-tactic', id: 'TA', name: 'Execution', x_mitre_shortname: 'execution', external_references: reference('TA0002') },
+      { type: 'attack-pattern', id: 'A', name: 'PowerShell', external_references: reference('T1059.001'), revoked: true },
+      { type: 'attack-pattern', id: 'B', name: 'Other shell', external_references: reference('T1059.002'), kill_chain_phases: [{ kill_chain_name: 'mitre-attack', phase_name: 'execution' }] },
+      { type: 'relationship', relationship_type: 'revoked-by', source_ref: 'A', target_ref: 'B' }
+    ]
+  };
+  const next = Attack.fromStix(stix);
+  assert.equal(next.version, '21.0');
+  assert.equal(next.entries.find(entry => entry.id === 'T1059.001').replacedBy, 'T1059.002');
+  assert.deepEqual(Attack.search(next, 'T1059.002')[0].tactics, ['TA0002']);
+  assert.equal(Attack.search(next, 'T1059.001').length, 0);
+  assert.equal(Attack.search(next, 'T1059.001', '', true).length, 1);
+});

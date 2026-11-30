@@ -1,0 +1,15 @@
+{
+  "name": "playnarium",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Автономный конструктор плейбуков реагирования на инциденты ИБ",
+  "license": "GPL-3.0-only",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "test": "node --test test/*.test.cjs",
+    "test:browser": "node --test test/*.browser.cjs",
+    "attack:convert": "node scripts/convert-attack.cjs"
+  },
+  "devDependencies": { "playwright-core": "1.59.0" }
+}

@@ -1,0 +1,46 @@
+(function () {
+  'use strict';
+  const M = typeof module !== 'undefined' ? require('./model.js') : globalThis.Model;
+  const A = typeof module !== 'undefined' ? require('./attack.js') : globalThis.Attack;
+  const dataMarker = '<script type="application/json" id="playnarium-data">';
+  const dataEnd = '</' + 'script>';
+  const toJson = value => JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
+  const escapeHtml = value => value.replace(/[&<>"]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[character]);
+  const safeName = title => title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '').trim().replace(/[. ]+$/, '').slice(0, 100) || 'playbook';
+
+  function importProject(content) {
+    const trimmed = content.trim();
+    if (trimmed.startsWith('{')) return M.read(JSON.parse(trimmed));
+    const start = content.indexOf(dataMarker);
+    const end = content.indexOf(dataEnd, start + dataMarker.length);
+    if (start < 0 || end < 0) throw new Error('В HTML отсутствуют данные экспорта Playnarium.');
+    const json = content.slice(start + dataMarker.length, end);
+    const data = JSON.parse(json);
+    if (data?.format !== 'playnarium-html@1') throw new Error('Версия HTML-экспорта не поддерживается.');
+    return M.read(data.playbook);
+  }
+
+  async function make(input, catalog, assets) {
+    const playbook = M.read(input);
+    const errors = M.validate(playbook, catalog).filter(issue => issue.level === 'error');
+    if (errors.length) throw new Error('Исправьте ошибки в сценарии перед экспортом.');
+    const graph = { ...playbook, nodes: playbook.nodes.map(({ x, y, ...node }) => node) };
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(graph)));
+    const fingerprint = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+    const ids = new Set([ ...playbook.attack, ...playbook.nodes.flatMap(node => node.attack) ]);
+    const entries = catalog.entries.filter(entry => ids.has(entry.id) || [...ids].some(id => id.startsWith(entry.id + '.')));
+    const payload = { format: 'playnarium-html@1', playbook, fingerprint, catalog: { version: catalog.version, entries } };
+    const script = assets.script.replace(/<\/script/gi, '<\\/script');
+    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+    return '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+      + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+      + '<meta http-equiv="Content-Security-Policy" content="' + policy + '"><meta name="referrer" content="no-referrer">'
+      + '<title>' + escapeHtml(playbook.title || 'Playnarium') + '</title><style>' + assets.css + '</style></head>'
+      + '<body class="runner"><main id="run-root"></main><noscript>Для прохождения плейбука включите JavaScript в браузере.</noscript>'
+      + dataMarker + toJson(payload) + dataEnd + '<script>' + script + dataEnd + '</body></html>';
+  }
+
+  const api = { importProject, make, safeName, escapeHtml };
+  if (typeof module !== 'undefined') module.exports = api;
+  else globalThis.ExportPlaybook = api;
+}());

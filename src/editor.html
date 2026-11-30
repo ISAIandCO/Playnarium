@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src blob:; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Playnarium — редактор плейбуков SOC</title>
+  <style><!-- STYLE --></style>
+</head>
+<body class="editor">
+  <header class="topbar">
+    <a class="logo" href="#editor" aria-label="Playnarium, редактор">
+      <span class="logo-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>Playnarium<small>Редактор плейбуков SOC</small></span>
+    </a>
+    <nav class="tabs" aria-label="Разделы">
+      <button data-view="editor" type="button">Редактор</button>
+      <button data-view="templates" type="button">Шаблоны</button>
+      <button data-view="attack" type="button">ATT&amp;CK</button>
+    </nav>
+    <div class="toolbar top-actions">
+      <button id="import" type="button">Открыть JSON / HTML</button>
+      <button id="save" type="button">Сохранить JSON</button>
+      <button id="export" class="primary" type="button">Экспорт HTML</button>
+    </div>
+  </header>
+  <div id="flash" role="status" aria-live="polite" hidden></div>
+  <main id="app"></main>
+  <dialog id="dialog" aria-label="Окно редактора"></dialog>
+  <noscript>Для работы в редакторе включите JavaScript в браузере.</noscript>
+  <script type="application/json" id="runner-assets"><!-- RUNNER --></script>
+  <script><!-- APP --></script>
+</body>
+</html>

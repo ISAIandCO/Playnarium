@@ -1,0 +1,193 @@
+(function () {
+  'use strict';
+  const { el, button, field, link, download, json, pick, attackEntry } = UI;
+  const root = document.querySelector('#run-root');
+  const payload = JSON.parse(document.querySelector('#playnarium-data').textContent);
+  const p = Model.read(payload.playbook);
+  const nodes = new Map(p.nodes.map(node => [node.id, node]));
+  const entries = new Map(payload.catalog.entries.map(entry => [entry.id, entry]));
+  const key = 'playnarium-run:' + payload.fingerprint;
+  let session = Session.start(p, payload.fingerprint);
+  let autosave = false;
+  let message = '';
+  let error = '';
+  const fileStem = p.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '').trim().replace(/[. ]+$/, '').slice(0, 100) || 'playbook';
+
+  try {
+    const previous = localStorage.getItem(key);
+    if (previous) {
+      session = Session.restore(JSON.parse(previous), p, payload.fingerprint);
+      autosave = true;
+      message = 'Восстановлено состояние из этого браузера.';
+    }
+  } catch {
+    message = 'История в браузере недоступна. Можно открыть отдельный файл состояния.';
+  }
+
+  function persist() {
+    if (!autosave) return;
+    try { localStorage.setItem(key, JSON.stringify(session)); }
+    catch {
+      autosave = false;
+      error = 'Браузер недоступен для автосохранения. Используйте «Сохранить состояние».';
+    }
+  }
+
+  function saveReport(kind) {
+    const report = Session.report(session, p, payload.catalog.version);
+    if (kind === 'json') return json(fileStem + '.report.json', report);
+    const lines = [p.title, 'Инцидент: ' + (report.incident || '—'), 'Аналитик: ' + (report.analyst || '—'), 'Оценка аналитика: ' + (report.severity || '—'),
+      'Начало (UTC): ' + report.startedAt, 'ATT&CK: ' + report.attackVersion, 'Привязки сценария: ' + (report.attack.join(', ') || '—'), ''];
+    if (report.outcome) lines.push('Итог: ' + report.outcome.title, report.outcome.disposition + ' · ' + report.outcome.severity + (report.outcome.recorded ? '' : ' · ещё не зафиксирован'), '');
+    report.steps.forEach((step, i) => {
+      lines.push((i + 1) + '. ' + step.title + ' · ' + step.role, step.enteredAt + ' → ' + (step.finishedAt || 'в работе'));
+      if (step.answers.length) lines.push('Ответы: ' + step.answers.join('; '));
+      if (step.waypoint && step.finishedAt) lines.push('Промежуточный результат: ' + step.waypoint);
+      if (step.attack.length) lines.push('ATT&CK: ' + step.attack.join(', '));
+      step.checklist.forEach(item => lines.push((item.checked ? '[x] ' : '[ ] ') + item.label));
+      if (step.note) lines.push('Наблюдения: ' + step.note);
+      lines.push('');
+    });
+    download(fileStem + '.report.txt', lines.join('\n'), 'text/plain;charset=utf-8');
+  }
+
+  async function load() {
+    try {
+      const content = await pick('.json,application/json', 24 * 1024 * 1024);
+      if (content === null) return;
+      const restored = Session.restore(JSON.parse(content), p, payload.fingerprint);
+      session = restored;
+      message = 'Состояние загружено.';
+      error = '';
+      persist();
+    } catch (reason) {
+      error = reason.message;
+    }
+    render();
+  }
+
+  function changeStage(index) {
+    if (session.stages.slice(index + 1).some(step => step.note || step.answers.length || step.checks.length)
+      && !confirm('При возврате ответы и наблюдения следующих этапов будут удалены. Продолжить?')) return;
+    Session.back(session, index);
+    message = '';
+    error = '';
+    persist();
+    render(true);
+  }
+
+  function render(focusHeading = false) {
+    const current = session.stages.at(-1);
+    const node = nodes.get(current.node);
+    const finished = node.type === 'end' && Boolean(current.finishedAt);
+    const status = el('div', { class: 'run-feedback', role: 'status', 'aria-live': 'polite' });
+    const nextText = el('small', { class: 'muted' });
+    const heading = el('h2', { id: 'stage-title', tabindex: '-1' }, node.title);
+    const metadata = el('section', { class: 'run-meta', 'aria-label': 'Карточка прохождения' },
+      field('Инцидент / тикет', el('input', { maxlength: 300, value: session.incident, oninput: event => { session.incident = event.target.value; persist(); } })),
+      field('Аналитик', el('input', { maxlength: 300, value: session.analyst, oninput: event => { session.analyst = event.target.value; persist(); } })),
+      field('Критичность по оценке аналитика', el('select', { onchange: event => { session.severity = event.target.value; persist(); } },
+        Object.entries({ '': 'Не определена', ...Model.severity }).map(([id, title]) => el('option', { value: id, selected: id === session.severity }, title)))));
+    const progress = el('aside', { class: 'run-history', 'aria-label': 'Ход прохождения' },
+      el('h2', {}, 'Маршрут'), el('p', { class: 'muted' }, 'Выполнено этапов: ' + session.stages.filter(step => step.finishedAt).length),
+      el('ol', {}, session.stages.map((step, i) => {
+        const last = i === session.stages.length - 1;
+        const target = nodes.get(step.node);
+        return el('li', { class: last ? 'current' : '' },
+          last ? el('strong', { 'aria-current': 'step' }, target.title) : button(target.title, () => changeStage(i), { class: 'history-button' }),
+          target.waypoint && step.finishedAt && el('small', {}, target.waypoint));
+      })));
+    const choices = node.type === 'checklist' || Model.isQuestion(node) ? el('fieldset', { class: 'run-choices' },
+      el('legend', {}, node.type === 'checklist' ? 'Проверки' : node.type === 'single' ? 'Выберите один вариант' : 'Выберите один или несколько вариантов'),
+      node.items.map(item => {
+        const checklist = node.type === 'checklist';
+        return el('label', { class: 'choice' }, el('input', {
+          type: node.type === 'single' ? 'radio' : 'checkbox', name: 'choice',
+          checked: (checklist ? current.checks : current.answers).includes(item.id),
+          onchange: event => {
+            const value = checklist ? 'checks' : 'answers';
+            const selected = current[value];
+            current[value] = node.type === 'single' ? [item.id]
+              : event.target.checked ? [...selected, item.id] : selected.filter(id => id !== item.id);
+            error = '';
+            persist();
+            feedback();
+          }
+        }), el('span', {}, item.label, checklist && item.required && el('small', { class: 'required' }, 'Обязательный пункт')));
+      })) : null;
+
+    const actions = el('div', { class: 'run-actions' },
+      button('Назад', () => changeStage(session.stages.length - 2), { disabled: session.stages.length < 2 }),
+      button(node.type === 'end' ? (finished ? 'Итог зафиксирован' : 'Зафиксировать итог') : 'Продолжить', () => {
+        try {
+          Session.advance(session, p);
+          error = '';
+          message = '';
+          persist();
+          render(true);
+        } catch (reason) { error = reason.message; feedback(); }
+      }, { class: 'primary', disabled: finished }));
+    const card = el('article', { class: 'run-card', 'aria-labelledby': 'stage-title' },
+      el('div', { class: 'run-stage-meta' }, el('span', {}, 'Этап ' + session.stages.length),
+        el('span', { class: 'tag ' + (node.role === 'approval' ? 'amber' : '') }, Model.roles[node.role])),
+      heading,
+      node.type === 'end' && el('p', { class: 'run-outcome' }, Model.disposition[node.outcome] + ' · ' + Model.severity[node.severity]),
+      el('p', { class: 'prose' }, node.instructions),
+      node.criteria && el('section', { class: 'criteria' }, el('h3', {}, 'Критерии решения'), el('p', { class: 'prose' }, node.criteria)),
+      node.materials.map(material => el('section', { class: 'material ' + material.type },
+        el('h3', {}, material.title || Model.materials[material.type]),
+        material.type === 'link' ? link('Открыть ссылку ↗', material.value)
+          : ['command', 'query'].includes(material.type) ? el('pre', {}, material.value) : el('p', { class: 'prose' }, material.value))),
+      choices,
+      node.attack.length > 0 && el('details', { class: 'run-details' }, el('summary', {}, 'Связанные техники ATT&CK'),
+        node.attack.map(id => attackEntry(id, entries))),
+      node.waypoint && el('p', { class: 'muted' }, 'Результат этапа: ' + node.waypoint),
+      field('Наблюдения и комментарии', el('textarea', {
+        rows: 4, maxlength: 16000, value: current.note, placeholder: 'Краткий вывод, ID доказательств, основания решения',
+        oninput: event => { current.note = event.target.value; persist(); feedback(); }
+      })),
+      nextText, status, actions);
+    function feedback() {
+      const edge = Model.transition(node, current.answers);
+      nextText.textContent = node.type === 'end' ? '' : edge ? 'Далее: ' + (nodes.get(edge.target)?.title || '—') : 'Следующий этап зависит от ответа.';
+      status.textContent = error || message;
+      status.classList.toggle('bad', Boolean(error));
+    }
+
+    const tools = el('details', { class: 'run-details' }, el('summary', {}, 'Состояние и отчёт'),
+      el('div', { class: 'run-file-actions' },
+        button('Сохранить состояние', () => json(fileStem + '.session.json', session)),
+        button('Загрузить состояние', load),
+        button('Отчёт TXT', () => saveReport('txt')),
+        button('Отчёт JSON', () => saveReport('json')),
+        button('Начать заново', () => {
+          if (!confirm('Очистить текущее прохождение? Сохранённые файлы останутся на диске.')) return;
+          session = Session.start(p, payload.fingerprint);
+          message = '';
+          error = '';
+          persist();
+          render(true);
+        })),
+      el('label', { class: 'choice' }, el('input', { type: 'checkbox', checked: autosave, onchange: event => {
+        autosave = event.target.checked;
+        error = '';
+        if (autosave) persist();
+        else {
+          try { localStorage.removeItem(key); } catch { error = 'Не удалось очистить локальную копию. Проверьте настройки браузера.'; }
+        }
+        event.target.checked = autosave;
+        feedback();
+      } }), el('span', {}, 'Хранить состояние в этом браузере')),
+      el('p', { class: 'muted' }, 'Файлы состояния и отчётов содержат введённый текст. Храните их в утверждённом месте.'));
+    root.replaceChildren(
+      el('header', { class: 'run-header' }, el('p', { class: 'brand' }, 'Playnarium'), el('h1', {}, p.title), p.summary && el('p', { class: 'prose muted' }, p.summary)),
+      metadata, tools, el('div', { class: 'run-layout' }, progress, card),
+      el('details', { class: 'run-details' }, el('summary', {}, 'Источники и Enterprise ATT&CK ' + payload.catalog.version),
+        p.attack.map(id => attackEntry(id, entries)),
+        el('ul', {}, p.sources.map(source => el('li', {}, link(source.title, source.url)))),
+        el('p', { class: 'muted' }, Attack.copyright), el('p', { class: 'muted' }, Attack.license), UI.link('Условия использования ATT&CK ↗', Attack.terms)));
+    feedback();
+    if (focusHeading) heading.focus();
+  }
+  render();
+}());

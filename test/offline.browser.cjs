@@ -1,0 +1,132 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { pathToFileURL } = require('node:url');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { chromium, firefox } = require('playwright-core');
+const Export = require('../src/export.js');
+
+const executablePath = process.env.PLAYNARIUM_BROWSER_EXECUTABLE;
+const browserType = process.env.PLAYNARIUM_BROWSER === 'firefox' ? firefox : chromium;
+const editorUrl = pathToFileURL(path.join(__dirname, '../dist/Playnarium.html')).href;
+
+async function chooseFile(page, label, file) {
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: label, exact: true }).click()]);
+  await chooser.setFiles(file);
+}
+async function downloaded(page, label, target) {
+  const [item] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: label, exact: true }).click()]);
+  await item.saveAs(target);
+}
+
+test('файловый редактор и плейбук работают в офлайн-браузере', { timeout: 45000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1520, height: 900 } });
+  const network = [];
+  context.on('request', request => { if (/^https?:/.test(request.url())) network.push(request.url()); });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(editorUrl);
+  await page.getByRole('heading', { name: 'Фишинг', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Шаблоны', exact: true }).click();
+  assert.equal(await page.locator('.template-card').count(), 15);
+  await page.locator('.topbar').getByRole('button', { name: 'ATT&CK', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Поиск по ATT&CK' }).fill('T1059.001');
+  await page.locator('.catalog-row summary').filter({ hasText: 'PowerShell' }).waitFor();
+  await page.getByRole('button', { name: 'Редактор', exact: true }).click();
+  await page.getByRole('button', { name: 'Новый', exact: true }).click();
+  await page.getByRole('heading', { name: 'Новый плейбук', exact: true }).waitFor();
+  await page.getByLabel('Инструкция', { exact: true }).fill('Проверка источников для <алерт>');
+  await page.getByRole('button', { name: 'Свойства', exact: true }).click();
+  await page.getByLabel('Название', { exact: true }).fill('Офлайн-триаж');
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  await page.locator('.step-list button').filter({ hasText: 'Зафиксировать результат' }).click();
+  await page.getByLabel('Инструкция', { exact: true }).fill('Передать отчёт');
+  await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+  await page.getByText('Ошибок и предупреждений нет.', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Предпросмотр', exact: true }).click();
+  await page.frameLocator('iframe').getByRole('heading', { name: 'Офлайн-триаж' }).waitFor();
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  const html = path.join(dir, 'triage.html');
+  await downloaded(page, 'Экспорт HTML', html);
+  const original = Export.importProject(await fs.readFile(html, 'utf8'));
+  assert.equal(original.title, 'Офлайн-триаж');
+  const source = path.join(dir, 'source.json');
+  await downloaded(page, 'Сохранить JSON', source);
+  assert.deepEqual(JSON.parse(await fs.readFile(source, 'utf8')), original);
+
+  const run = await context.newPage();
+  run.on('pageerror', error => errors.push(error.message));
+  await run.goto(pathToFileURL(html).href);
+  await run.getByRole('heading', { name: 'Первичный триаж' }).waitFor();
+  await run.getByLabel('Инцидент / тикет').fill('SOC-01');
+  await run.getByLabel('Критичность по оценке аналитика').selectOption('high');
+  await run.getByLabel('Наблюдения и комментарии').fill('Проверено. <img src="https://example.org/observe">');
+  await run.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  await run.getByRole('heading', { name: 'Зафиксировать результат', exact: true }).waitFor();
+  await run.getByRole('button', { name: 'Назад', exact: true }).click();
+  assert.match(await run.getByLabel('Наблюдения и комментарии').inputValue(), /^Проверено/);
+  await run.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  await run.getByRole('button', { name: 'Зафиксировать итог', exact: true }).click();
+  await run.getByText('Состояние и отчёт', { exact: true }).click();
+  const state = path.join(dir, 'state.json');
+  await downloaded(run, 'Сохранить состояние', state);
+  const report = path.join(dir, 'report.json');
+  await downloaded(run, 'Отчёт JSON', report);
+  const result = JSON.parse(await fs.readFile(report, 'utf8'));
+  assert.equal(result.incident, 'SOC-01');
+  assert.equal(result.outcome.recorded, true);
+  assert.equal(result.severity, 'Высокая');
+  assert.match(result.steps[0].note, /Проверено/);
+  await run.reload();
+  await run.getByText('Состояние и отчёт', { exact: true }).click();
+  await chooseFile(run, 'Загрузить состояние', state);
+  await run.waitForFunction(() => document.querySelector('.run-meta input').value === 'SOC-01');
+
+  await chooseFile(page, 'Открыть JSON / HTML', html);
+  await page.getByText('Плейбук открыт для редактирования.').waitFor();
+  assert.equal(await page.getByLabel('Инструкция', { exact: true }).inputValue(), 'Проверка источников для <алерт>');
+  await page.getByLabel('Название блока', { exact: true }).fill('Новая редакция блока');
+  const edited = path.join(dir, 'edited.html');
+  await downloaded(page, 'Экспорт HTML', edited);
+  assert.equal(Export.importProject(await fs.readFile(edited, 'utf8')).nodes[0].title, 'Новая редакция блока');
+  assert.deepEqual(network, []);
+  assert.deepEqual(errors, []);
+});
+
+test('ветки шаблона различаются и могут быть пересмотрены без сети', { timeout: 35000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-branches-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const editor = await context.newPage();
+  await editor.goto(editorUrl);
+  const html = path.join(dir, 'phishing.html');
+  await downloaded(editor, 'Экспорт HTML', html);
+  const run = await context.newPage();
+  await run.goto(pathToFileURL(html).href);
+  const advance = () => run.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  await advance();
+  await run.getByRole('radio', { name: 'Да, срочные признаки наблюдаются' }).check();
+  await run.getByText('Далее: Уведомить P1/P2 по местной матрице').waitFor();
+  await advance();
+  await run.getByRole('heading', { name: 'Уведомить P1/P2 по местной матрице' }).waitFor();
+  await run.getByRole('button', { name: 'Назад', exact: true }).click();
+  await run.getByRole('radio', { name: 'Нет подтверждённых срочных признаков' }).check();
+  await advance();
+  await run.getByRole('heading', { name: 'Собрать и сопоставить данные' }).waitFor();
+  await run.getByRole('checkbox', { name: /Получите исходник EML/ }).check();
+  await advance();
+  await advance();
+  await run.getByRole('radio', { name: 'Подтверждено легитимное объяснение' }).check();
+  await advance();
+  await run.getByRole('heading', { name: 'Завершить как легитимное событие' }).waitFor();
+  assert.equal(await run.locator('.run-history li').filter({ hasText: 'Уведомить P1/P2' }).count(), 0);
+});
