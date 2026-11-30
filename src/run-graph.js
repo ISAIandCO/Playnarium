@@ -9,12 +9,12 @@
     const followed = new Set(stages.slice(0, -1).map(stage => Model.transition(nodes.get(stage.node), stage.answers)));
     const next = Model.transition(current, step.answers);
     const cards = new Map();
-    const canvas = el('div', { class: 'diagram-canvas' });
-    const viewport = el('div', { class: 'diagram-viewport', tabindex: '0', role: 'region', 'aria-label': 'Блоки и переходы' }, canvas);
+    const canvas = el('div', { class: 'diagram-canvas graph-canvas' });
+    const viewport = el('div', { class: 'diagram-viewport graph-viewport', tabindex: '0', role: 'region', 'aria-label': 'Блоки и переходы' }, canvas);
     const layer = Graph.svg('svg', { class: 'diagram-wires', 'aria-hidden': 'true' });
-    const scale = el('span', {}, '100%');
+    const scale = el('span');
+    const camera = Graph.camera(viewport, canvas, scale);
     const info = el('section', { class: 'diagram-info', 'aria-live': 'polite' });
-    let zoom = 1;
     let inspected;
     canvas.append(layer);
 
@@ -32,22 +32,6 @@
           return el('li', {}, label && el('b', {}, label + ' → '), nodes.get(edge.target).title,
             condition && condition !== label && el('div', { class: 'muted' }, condition));
         })));
-    }
-
-    function zoomTo(value) {
-      const width = viewport.clientWidth;
-      const height = viewport.clientHeight;
-      const x = (viewport.scrollLeft + width / 2) / zoom;
-      const y = (viewport.scrollTop + height / 2) / zoom;
-      zoom = Graph.clampZoom(value);
-      canvas.style.zoom = zoom;
-      viewport.scrollTo(x * zoom - width / 2, y * zoom - height / 2);
-      scale.textContent = Math.round(zoom * 100) + '%';
-    }
-
-    function fit() {
-      zoomTo(Math.min(1, viewport.clientWidth / parseFloat(canvas.style.width)));
-      viewport.scrollTo(0, 0);
     }
 
     for (const node of playbook.nodes) {
@@ -74,13 +58,13 @@
         el('span', { class: 'visited' }, 'Пройденный маршрут'),
         next && el('span', { class: 'next' }, 'Следующий переход')),
       el('div', { class: 'diagram-tools', 'aria-label': 'Управление схемой' },
-        button('−', () => zoomTo(zoom - .15), { 'aria-label': 'Уменьшить масштаб' }), scale,
-        button('+', () => zoomTo(zoom + .15), { 'aria-label': 'Увеличить масштаб' }),
-        button('По ширине', fit),
-        button('К текущему этапу', () => { inspect(current); Graph.center(viewport, current, zoom); }))),
+        button('−', () => camera.zoomBy(1 / 1.2), { 'aria-label': 'Уменьшить масштаб' }), scale,
+        button('+', () => camera.zoomBy(1.2), { 'aria-label': 'Увеличить масштаб' }),
+        button('По ширине', () => camera.fit()),
+        button('К текущему этапу', () => { inspect(current); camera.center(current); }))),
       viewport, info);
 
-    return { element, show() { fit(); Graph.center(viewport, current, zoom); } };
+    return { element, show() { camera.fit(); camera.reveal(current); } };
   }
 
   globalThis.RunGraph = { create };

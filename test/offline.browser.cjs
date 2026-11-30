@@ -158,3 +158,78 @@ test('ветки шаблона различаются и могут быть п
   assert.equal(await diagram.locator('.wire-label.taken').filter({ hasText: 'К проверкам' }).count(), 1);
   assert.equal(await diagram.locator('.wire-label.taken').filter({ hasText: 'Легитимно' }).count(), 1);
 });
+
+test('граф панорамируется мышью и клавишами, а колёсико масштабирует вокруг курсора', { timeout: 35000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1440, height: 900 } });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-pan-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  async function matrix(viewport) {
+    return viewport.evaluate(el => {
+      const m = new DOMMatrixReadOnly(getComputedStyle(el.firstElementChild).transform);
+      return { x: m.e, y: m.f, zoom: m.a };
+    });
+  }
+
+  async function verifyNavigation(page) {
+    const viewport = page.locator('.graph-viewport');
+    const box = await viewport.boundingBox();
+    const start = await matrix(viewport);
+    const x = box.x + 42;
+    const y = box.y + box.height - 36;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 92, y - 61, { steps: 5 });
+    await page.mouse.up();
+    let moved = await matrix(viewport);
+    assert.ok(Math.abs(moved.x - start.x - 92) < 2);
+    assert.ok(Math.abs(moved.y - start.y + 61) < 2);
+
+    await viewport.press('ArrowRight');
+    moved = await matrix(viewport);
+    assert.ok(Math.abs(moved.x - start.x - 44) < 2);
+    const point = await viewport.evaluate((el, point) => ({ x: point.x - el.getBoundingClientRect().left - el.clientLeft,
+      y: point.y - el.getBoundingClientRect().top - el.clientTop }), { x, y });
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, -120);
+    await page.waitForFunction(zoom => new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.graph-canvas')).transform).a > zoom, moved.zoom);
+    const zoomed = await matrix(viewport);
+    const ratio = zoomed.zoom / moved.zoom;
+    assert.ok(Math.abs(zoomed.x - point.x - (moved.x - point.x) * ratio) < 2);
+    assert.ok(Math.abs(zoomed.y - point.y - (moved.y - point.y) * ratio) < 2);
+
+    await page.getByRole('button', { name: 'По ширине', exact: true }).click();
+    const fit = await matrix(viewport);
+    assert.equal(fit.x, 0);
+    assert.equal(fit.y, 0);
+  }
+
+  const editor = await context.newPage();
+  await editor.goto(editorUrl);
+  await verifyNavigation(editor);
+
+  await editor.locator('.step-list button').first().click();
+  const element = editor.locator('.graph-node').first();
+  const box = await element.boundingBox();
+  const before = await matrix(editor.locator('.graph-viewport'));
+  const originalLeft = await element.evaluate(el => el.offsetLeft);
+  await editor.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await editor.mouse.down();
+  await editor.mouse.move(box.x + box.width / 2 + 45, box.y + box.height / 2, { steps: 4 });
+  await editor.mouse.up();
+  assert.ok(Math.abs(await element.evaluate(el => el.offsetLeft) - originalLeft - 45 / before.zoom) < 4);
+  assert.deepEqual(await matrix(editor.locator('.graph-viewport')), before);
+
+  const html = path.join(dir, 'graph.html');
+  await downloaded(editor, 'Экспорт HTML', html);
+  const run = await context.newPage();
+  await run.goto(pathToFileURL(html).href);
+  await run.getByRole('tab', { name: 'Схема' }).click();
+  await verifyNavigation(run);
+  await run.getByRole('button', { name: 'К текущему этапу' }).click();
+  const viewport = await run.locator('.graph-viewport').boundingBox();
+  const current = await run.locator('.diagram-node.current').boundingBox();
+  assert.ok(Math.abs(current.x + current.width / 2 - viewport.x - viewport.width / 2) < 2);
+});

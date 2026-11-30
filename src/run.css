@@ -84,7 +84,7 @@ legend { padding-inline: 4px; color: var(--muted); font-size: 13px; font-weight:
 .diagram-legend span::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: #ccece4; border: 2px solid var(--accent); }
 .diagram-legend .visited::before { background: var(--accent); }
 .diagram-legend .next::before { background: #255bbe; border-color: #255bbe; }
-.diagram-viewport { height: clamp(300px, 56vh, 650px); overflow: auto; border-block: 1px solid var(--line); background: radial-gradient(circle, #afc2cb 1px, transparent 1px) var(--diagram-bg); background-size: 22px 22px; }
+.diagram-viewport { height: clamp(300px, 56vh, 650px); border-block: 1px solid var(--line); background: radial-gradient(circle, #afc2cb 1px, transparent 1px) var(--diagram-bg); background-size: 22px 22px; }
 .diagram-canvas { position: relative; }
 .diagram-wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .diagram-wires .wire { fill: none; stroke: #697b8a; stroke-width: 1.6; }

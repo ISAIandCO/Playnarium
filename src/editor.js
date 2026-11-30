@@ -20,13 +20,13 @@
   let nodeList = null;
   let inspector = null;
   let heading = null;
-  let graphScroller = null;
+  let camera;
+  const graphPosition = { x: 0, y: 0, zoom: 1 };
   let changes = false;
   let storageAvailable = true;
   let saveTimer;
   let flashTimer;
   let issueFrame;
-  let zoom = 1;
   let connectFrom = '';
   let showIssues = false;
 
@@ -85,7 +85,7 @@
     pane = 'details';
     changes = false;
     connectFrom = '';
-    zoom = 1;
+    Object.assign(graphPosition, { x: 0, y: 0, zoom: 1 });
     showIssues = false;
     switchView('editor');
     autoSave();
@@ -186,7 +186,7 @@
     renderGraph();
     renderInspector();
     renderList();
-    if (scroll) Graph.center(graphScroller, nodeById(id), zoom);
+    if (scroll) camera.center(nodeById(id));
   }
 
   function renderList() {
@@ -214,7 +214,6 @@
     if (!canvas) return;
     const layer = Graph.svg('svg', { class: 'wires', 'aria-hidden': 'true' });
     canvas.replaceChildren(layer);
-    canvas.style.zoom = zoom;
     canvasSize();
     for (const node of p.nodes) {
       const element = button('', () => select(node.id), {
@@ -229,8 +228,8 @@
         let moving = false;
         element.setPointerCapture(event.pointerId);
         const move = event => {
-          const dx = (event.clientX - start.x) / zoom;
-          const dy = (event.clientY - start.y) / zoom;
+          const dx = (event.clientX - start.x) / camera.zoom;
+          const dy = (event.clientY - start.y) / camera.zoom;
           if (!moving && Math.hypot(dx, dy) < 5) return;
           moving = true;
           node.x = Math.min(12000, Math.max(0, Math.round(start.left + dx)));
@@ -277,12 +276,14 @@
       node.y = Math.min(12000, 70 + row * 156);
     });
     changed({ redraw: true });
+    camera.fit();
   }
 
   function addNode(type, from = null) {
     if (p.nodes.length >= Model.maxNodes) return report('Достигнут предел в 250 блоков.', true);
-    const x = Math.round((graphScroller.scrollLeft + 52) / zoom) + (p.nodes.length % 3) * 28;
-    const y = Math.round((graphScroller.scrollTop + 64) / zoom) + (p.nodes.length % 4) * 35;
+    const point = camera.worldAt(52, 64);
+    const x = Math.round(point.x) + (p.nodes.length % 3) * 28;
+    const y = Math.round(point.y) + (p.nodes.length % 4) * 35;
     const node = from ? Model.normalizeNode({ ...from, id: Model.id(), x, y, edges: [] })
       : Model.newNode(type, Model.kinds[type], x, y);
     p.nodes.push(node);
@@ -292,6 +293,7 @@
     pane = 'details';
     changed({ redraw: true });
     renderInspector();
+    camera.reveal(node);
   }
 
   function deleteNode(node) {
@@ -458,29 +460,25 @@
     } catch (error) { report(error.message, true); }
   }
 
-  function zoomTo(value) {
-    zoom = Graph.clampZoom(value);
-    renderGraph();
-    document.querySelector('#zoom-level').textContent = Math.round(zoom * 100) + '%';
-  }
-
   function editor() {
     heading = { title: el('h1'), draft: el('p', { class: 'muted' }) };
     nodeList = el('section', { class: 'step-list', 'aria-label': 'Блоки плейбука' });
     const panel = el('section', { id: 'validation-panel', class: 'validation', tabindex: '-1', hidden: true });
     inspector = el('aside', { class: 'inspector', 'aria-label': 'Свойства выбранного блока' });
-    canvas = el('div', { class: 'canvas' });
-    graphScroller = el('div', { class: 'graph-scroll', tabindex: '0', 'aria-label': 'Схема сценария' }, canvas);
+    canvas = el('div', { class: 'canvas graph-canvas' });
+    const graphScroller = el('div', { class: 'graph-scroll graph-viewport', tabindex: '0', role: 'region', 'aria-label': 'Схема сценария' }, canvas);
+    const scale = el('span', { id: 'zoom-level' });
+    camera = Graph.camera(graphScroller, canvas, scale, graphPosition);
     const typeMenu = el('details', { class: 'type-menu' }, el('summary', {}, '+ Блок'),
       el('div', {}, Object.entries(Model.kinds).map(([type, label]) => button(label, () => { typeMenu.open = false; addNode(type); })),
         button('Открыть типовой блок', () => { typeMenu.open = false; importBlock(); })));
     graphRoot = el('section', { class: 'graph' },
       el('div', { class: 'graph-bar' }, typeMenu, button('Разложить', arrange, { title: 'Автоматически разложить блоки' }),
         el('div', { class: 'zoom-control', 'aria-label': 'Масштаб' },
-          button('−', () => zoomTo(zoom - .15), { 'aria-label': 'Уменьшить масштаб' }),
-          el('span', { id: 'zoom-level' }, Math.round(zoom * 100) + '%'),
-          button('+', () => zoomTo(zoom + .15), { 'aria-label': 'Увеличить масштаб' }),
-          button('По ширине', () => zoomTo((graphScroller.clientWidth || 100) / parseFloat(canvas.style.width))))),
+          button('−', () => camera.zoomBy(1 / 1.2), { 'aria-label': 'Уменьшить масштаб' }),
+          scale,
+          button('+', () => camera.zoomBy(1.2), { 'aria-label': 'Увеличить масштаб' }),
+          button('По ширине', () => camera.fit()))),
       el('div', { id: 'connection-hint', class: 'connection-hint', hidden: true }, 'Выберите целевой блок',
         button('Отмена', () => { connectFrom = ''; renderGraph(); }, { class: 'plain' })),
       graphScroller, panel);

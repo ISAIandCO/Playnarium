@@ -24,15 +24,122 @@
     canvas.style.height = Math.max(minHeight, ...nodes.map(node => node.y + blockHeight + 132)) + 'px';
   }
 
-  function center(viewport, node, zoom) {
-    viewport.scrollTo({
-      left: (node.x + blockWidth / 2) * zoom - viewport.clientWidth / 2,
-      top: (node.y + blockHeight / 2) * zoom - viewport.clientHeight / 2
-    });
-  }
+  const clampZoom = value => Math.max(.25, Math.min(1.5, value));
 
-  function clampZoom(value) {
-    return Math.max(.25, Math.min(1.5, value));
+  function camera(viewport, canvas, scale, position = { x: 0, y: 0, zoom: 1 }) {
+    let drag = null;
+
+    function draw() {
+      const { x, y, zoom } = position;
+      canvas.style.transform = 'translate(' + x + 'px, ' + y + 'px) scale(' + zoom + ')';
+      const label = Math.round(zoom * 100) + '%';
+      if (scale.textContent !== label) scale.textContent = label;
+    }
+
+    function worldAt(x, y) {
+      return { x: (x - position.x) / position.zoom, y: (y - position.y) / position.zoom };
+    }
+
+    function zoomBy(factor, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+      const world = worldAt(x, y);
+      position.zoom = clampZoom(position.zoom * factor);
+      position.x = x - world.x * position.zoom;
+      position.y = y - world.y * position.zoom;
+      draw();
+    }
+
+    function fit() {
+      position.zoom = clampZoom(Math.min(1, viewport.clientWidth / canvas.offsetWidth));
+      position.x = 0;
+      position.y = 0;
+      draw();
+    }
+
+    function center(node) {
+      position.x = viewport.clientWidth / 2 - (node.x + blockWidth / 2) * position.zoom;
+      position.y = viewport.clientHeight / 2 - (node.y + blockHeight / 2) * position.zoom;
+      draw();
+    }
+
+    function reveal(node) {
+      const margin = 12;
+      const { zoom } = position;
+      const left = node.x * zoom + position.x;
+      const top = node.y * zoom + position.y;
+      const right = viewport.clientWidth - margin - blockWidth * zoom;
+      const bottom = viewport.clientHeight - margin - blockHeight * zoom;
+      position.x += Math.max(margin, Math.min(left, right)) - left;
+      position.y += Math.max(margin, Math.min(top, bottom)) - top;
+      draw();
+    }
+
+    viewport.addEventListener('pointerdown', event => {
+      if (drag || !event.isPrimary || (event.button !== 0 && event.button !== 1)) return;
+      if (event.button === 0 && event.target.closest('button')) return;
+      event.preventDefault();
+      viewport.focus({ preventScroll: true });
+      viewport.setPointerCapture(event.pointerId);
+      drag = { pointer: event.pointerId, x: event.clientX - position.x, y: event.clientY - position.y };
+      viewport.classList.add('panning');
+    });
+    viewport.addEventListener('pointermove', event => {
+      if (event.pointerId !== drag?.pointer) return;
+      position.x = event.clientX - drag.x;
+      position.y = event.clientY - drag.y;
+      draw();
+    });
+    function endDrag(event) {
+      if (event.pointerId !== drag?.pointer) return;
+      drag = null;
+      viewport.classList.remove('panning');
+    }
+    viewport.addEventListener('pointerup', endDrag);
+    viewport.addEventListener('pointercancel', endDrag);
+    viewport.addEventListener('lostpointercapture', endDrag);
+    viewport.addEventListener('auxclick', event => {
+      if (event.button === 1) event.preventDefault();
+    });
+
+    viewport.addEventListener('wheel', event => {
+      if (event.ctrlKey || event.metaKey) return;
+      const delta = event.deltaY || event.deltaX;
+      if (!delta) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+      const distance = Math.max(-240, Math.min(240, delta * unit));
+      const rect = viewport.getBoundingClientRect();
+      zoomBy(Math.exp(-distance * .002), event.clientX - rect.left - viewport.clientLeft, event.clientY - rect.top - viewport.clientTop);
+    }, { passive: false });
+
+    viewport.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const distance = event.shiftKey ? 144 : 48;
+      switch (event.key) {
+        case 'ArrowLeft': position.x += distance; break;
+        case 'ArrowRight': position.x -= distance; break;
+        case 'ArrowUp': position.y += distance; break;
+        case 'ArrowDown': position.y -= distance; break;
+        case '+':
+        case '=':
+        case '-':
+          event.preventDefault();
+          zoomBy(event.key === '-' ? 1 / 1.2 : 1.2);
+          return;
+        default: return;
+      }
+      event.preventDefault();
+      draw();
+    });
+    viewport.addEventListener('focusin', event => {
+      const element = event.target;
+      if (element.parentElement === canvas && element.matches('button:focus-visible')) {
+        reveal({ x: element.offsetLeft, y: element.offsetTop });
+      }
+    });
+
+    viewport.setAttribute('aria-description', 'Перетаскивайте пустое поле. Используйте колёсико или клавиши плюс и минус для масштаба, стрелки для перемещения.');
+    draw();
+    return { get zoom() { return position.zoom; }, zoomBy, worldAt, fit, center, reveal };
   }
 
   function connection(node, target, index) {
@@ -109,5 +216,5 @@
     return element;
   }
 
-  globalThis.Graph = { kindClass, svg, edgeLabel, edgeCondition, resize, center, clampZoom, draw, card };
+  globalThis.Graph = { kindClass, svg, edgeLabel, edgeCondition, resize, camera, draw, card };
 }());

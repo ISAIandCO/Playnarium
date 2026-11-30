@@ -7,12 +7,12 @@ const read = file => fs.readFileSync(path.join(project, file), 'utf8');
 const concat = files => files.map(read).join('\n');
 const escapeScript = value => value.replace(/<\/script/gi, '<\\/script');
 const core = ['src/attack.js', 'src/model.js', 'src/dom.js', 'src/graph.js'];
-const runner = { css: read('src/run.css'), script: concat([...core, 'src/session.js', 'src/run-graph.js', 'src/runner.js']) };
+const runner = { css: concat(['src/run.css', 'src/graph.css']), script: concat([...core, 'src/session.js', 'src/run-graph.js', 'src/runner.js']) };
 const catalog = JSON.parse(gunzipSync(fs.readFileSync(path.join(project, 'data/enterprise-attack.json.gz'))));
 const app = [concat([...core, 'src/export.js']),
   'globalThis.ATTACK_BUILTIN = ' + JSON.stringify(catalog) + ';', concat(['data/templates.js', 'src/editor.js'])].join('\n');
 const substitutions = {
-  STYLE: read('src/editor.css'),
+  STYLE: concat(['src/editor.css', 'src/graph.css']),
   RUNNER: JSON.stringify(runner).replace(/</g, '\\u003c'),
   APP: escapeScript(app)
 };
