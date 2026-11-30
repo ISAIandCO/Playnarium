@@ -2,26 +2,13 @@ name: Publish release to GitHub Pages
 
 on:
   workflow_call:
-  release:
-    types: [published, released, prereleased, edited, unpublished, deleted]
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
-  sync-from-main:
-    if: github.event_name == 'release'
-    permissions:
-      actions: write
-    runs-on: ubuntu-24.04
-    steps:
-      # Release events can use tag refs, while the Pages environment deploys from main.
-      - run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'release'
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
       pages: write

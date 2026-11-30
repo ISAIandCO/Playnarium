@@ -1,0 +1,17 @@
+name: Sync GitHub Pages after release changes
+
+on:
+  release:
+    types: [published, released, edited, unpublished, deleted]
+
+permissions:
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      # Release events can use tag refs, while the Pages environment deploys from main.
+      - run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
