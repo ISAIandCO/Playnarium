@@ -16,7 +16,7 @@
   const maxFieldValue = 4000;
   const severity = { info: 'Информационная', low: 'Низкая', medium: 'Средняя', high: 'Высокая', critical: 'Критическая' };
   const disposition = { benign: 'Легитимное событие', monitoring: 'Недостаточно данных / наблюдение', incident: 'Инцидент', escalation: 'Эскалация', other: 'Другой результат' };
-  const materials = { note: 'Пояснение', warning: 'Предупреждение', command: 'Команда', query: 'Запрос', link: 'Ссылка' };
+  const materials = { note: 'Пояснение', warning: 'Предупреждение', command: 'Команда', query: 'Запрос', link: 'Ссылка', defense: 'Защитная мера' };
   const maxNodes = 250;
   const maxItems = 40;
   const maxLinks = 80;
@@ -69,6 +69,12 @@
       })) };
   }
 
+  function normalizeMaterial(item) {
+    const type = choose(materials, item?.type, 'note');
+    const url = type === 'defense' ? text(item?.url, 2000) : '';
+    return { type, title: text(item?.title, 180), value: text(item?.value), ...(url ? { url } : {}) };
+  }
+
   function normalizeNode(raw) {
     const node = raw && typeof raw === 'object' ? raw : {};
     return {
@@ -79,9 +85,7 @@
       outcome: choose(disposition, node.outcome, 'other'), severity: choose(severity, node.severity, 'info'),
       x: coordinate(node.x), y: coordinate(node.y), attack: attacks(node.attack),
       items: list(node.items).map(item => ({ id: token(item?.id), label: text(item?.label, 500), required: item?.required === true })),
-      materials: list(node.materials).map(item => ({
-        type: choose(materials, item?.type, 'note'), title: text(item?.title, 180), value: text(item?.value)
-      })),
+      materials: list(node.materials).map(normalizeMaterial),
       edges: list(node.edges, maxLinks).map(normalizeEdge),
       fields: list(node.fields, maxFields).map(item => ({
         id: token(item?.id), label: text(item?.label, 180), type: choose(fieldTypes, item?.type, 'text'),
@@ -251,6 +255,7 @@
       for (const material of node.materials) {
         if (!material.value.trim()) add('Заполните содержимое материала «' + (material.title || materials[material.type]) + '».');
         if (material.type === 'link' && !safeUrl(material.value)) add('В материалах разрешены только корректные HTTPS-ссылки.');
+        if (material.url && !safeUrl(material.url)) add('В материалах разрешены только корректные HTTPS-ссылки.');
       }
       const choices = new Set(node.items.map(item => item.id));
       if (node.type === 'checklist' || isQuestion(node)) {

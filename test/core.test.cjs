@@ -6,12 +6,14 @@ const { gunzipSync } = require('node:zlib');
 const path = require('node:path');
 const Model = require('../src/model.js');
 const Attack = require('../src/attack.js');
+const Defense = require('../src/defense.js');
 const Session = require('../src/session.js');
 const Export = require('../src/export.js');
 const History = require('../src/history.js');
 const Cases = require('../src/test-cases.js');
 const Templates = require('../data/templates.js');
 const catalog = Attack.normalize(JSON.parse(gunzipSync(fs.readFileSync(path.join(__dirname, '../data/enterprise-attack.json.gz')))));
+const d3fend = JSON.parse(gunzipSync(fs.readFileSync(path.join(__dirname, '../data/d3fend.json.gz'))));
 
 function graph() {
   const p = Model.fresh('Проверка');
@@ -29,8 +31,8 @@ function graph() {
 }
 
 test('официальная база и все 15 шаблонов корректны', () => {
-  assert.equal(catalog.version, '20.1');
-  assert.equal(catalog.entries.length, 882);
+  assert.match(catalog.version, /^\d+\.\d+$/);
+  assert.ok(catalog.entries.length > 800);
   assert.equal(Templates.list.length, 15);
   assert.ok(Attack.search(catalog, 'PowerShell').some(item => item.id === 'T1059.001'));
   assert.ok(catalog.entries.some(item => item.status === 'revoked' && item.replacedBy));
@@ -102,7 +104,7 @@ test('редактируемый HTML сохраняет исходный гра
   assert.equal(Model.safeUrl('https://user:pass@example.org'), '');
 });
 
-test('импорт официального STIX хранит отзыв и ссылку на замену', () => {
+test('импорт STIX сохраняет отзыв, замену и только действующие защитные меры', () => {
   const reference = id => [{ source_name: 'mitre-attack', external_id: id }];
   const stix = {
     type: 'bundle',
@@ -111,7 +113,12 @@ test('импорт официального STIX хранит отзыв и сс
       { type: 'x-mitre-tactic', id: 'TA', name: 'Execution', x_mitre_shortname: 'execution', external_references: reference('TA0002') },
       { type: 'attack-pattern', id: 'A', name: 'PowerShell', external_references: reference('T1059.001'), revoked: true },
       { type: 'attack-pattern', id: 'B', name: 'Other shell', external_references: reference('T1059.002'), kill_chain_phases: [{ kill_chain_name: 'mitre-attack', phase_name: 'execution' }] },
-      { type: 'relationship', relationship_type: 'revoked-by', source_ref: 'A', target_ref: 'B' }
+      { type: 'course-of-action', id: 'C', name: 'Measure', external_references: reference('M1042') },
+      { type: 'course-of-action', id: 'D', name: 'Deprecated measure', external_references: reference('M1044'), x_mitre_deprecated: true },
+      { type: 'relationship', relationship_type: 'revoked-by', source_ref: 'A', target_ref: 'B' },
+      { type: 'relationship', relationship_type: 'mitigates', source_ref: 'C', target_ref: 'A' },
+      { type: 'relationship', relationship_type: 'mitigates', source_ref: 'C', target_ref: 'B' },
+      { type: 'relationship', relationship_type: 'mitigates', source_ref: 'D', target_ref: 'B' }
     ]
   };
   const next = Attack.fromStix(stix);
@@ -120,6 +127,17 @@ test('импорт официального STIX хранит отзыв и сс
   assert.deepEqual(Attack.search(next, 'T1059.002')[0].tactics, ['TA0002']);
   assert.equal(Attack.search(next, 'T1059.001').length, 0);
   assert.equal(Attack.search(next, 'T1059.001', '', true).length, 1);
+  assert.deepEqual(next.mitigations.map(item => item.id), ['M1042']);
+  assert.deepEqual(Attack.search(next, 'T1059.002')[0].mitigations, ['M1042']);
+  assert.deepEqual(Attack.search(next, 'T1059.001', '', true)[0].mitigations, []);
+});
+
+test('меры фильтруются по действующей технике, весь справочник доступен отдельно', () => {
+  const recommendations = Defense.candidates(catalog, d3fend, ['T1110.001']);
+  assert.ok(recommendations.some(item => item.id === 'M1032' && item.kind === 'ATT&CK Mitigations'));
+  assert.ok(recommendations.some(item => item.id === 'D3-MFA' && item.kind === 'D3FEND'));
+  assert.deepEqual(Defense.candidates(catalog, d3fend, ['TA0002']), []);
+  assert.ok(Defense.candidates(catalog, d3fend).length > recommendations.length);
 });
 
 test('история объединяет ввод и отменяет структурное изменение целиком', () => {

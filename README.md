@@ -16,12 +16,12 @@ Playnarium помогает превратить регламент SOC в ин�
 - Визуальная схема с привязкой к сетке, автораскладкой и ручной подстройкой стрелок.
 - Проверка структуры, тесты ветвлений и интерактивный предпросмотр.
 - Импорт и экспорт редактируемого JSON и самодостаточного HTML со схемой и режимом прохождения.
-- 15 русскоязычных шаблонов и встроенный справочник Enterprise MITRE ATT&CK.
+- 15 русскоязычных шаблонов и встроенные справочники MITRE ATT&CK и D3FEND.
 
-## Запуск на Windows и Linux
+## Как открыть
 
 - **В браузере.** Кнопка вверху открывает редактор из последнего стабильного релиза.
-- **Офлайн.** Скачайте **Playnarium.html** и откройте его двойным щелчком в актуальном Edge, Chrome, Chromium или Firefox. Файл одинаковый для Windows и Linux. Установка и регистрация не нужны. [Скачать Playnarium.html](https://github.com/ISAIandCO/Playnarium/releases/latest/download/Playnarium.html)
+- **Офлайн.** Скачайте **Playnarium.html** и откройте его в актуальном браузере с включённым JavaScript. Установка и регистрация не нужны. [Скачать Playnarium.html](https://github.com/ISAIandCO/Playnarium/releases/latest/download/Playnarium.html)
 
 ## Создать плейбук
 
@@ -50,18 +50,24 @@ Playnarium помогает превратить регламент SOC в ин�
 
 Ответы и комментарии обрабатываются локально. Хранение прохождения в браузере включается вручную и зависит от его настроек. Черновики редактора и состояния прохождения в онлайн-версии и в локальных HTML-файлах хранятся раздельно. Для переноса используйте JSON или HTML исходного плейбука и отдельный файл состояния.
 
-## Шаблоны и MITRE ATT&CK
+## Шаблоны и справочники MITRE
 
 Шаблоны покрывают фишинг, компрометацию аккаунтов и хостов, подозрительные входы и подбор паролей, вредоносное ПО и вымогатели, подозрительные команды, повышение привилегий, горизонтальное перемещение, сетевую активность и C2, утечки, атаки на Active Directory, эксплуатацию уязвимостей и недоступность сервисов. Перед применением настройте матрицу критичности, сроки эскалации и полномочия своего SOC. Источники указаны в каждом шаблоне. [NIST SP 800-61 Rev. 3](https://csrc.nist.gov/pubs/sp/800/61/r3/final) · [Плейбуки CISA](https://www.cisa.gov/sites/default/files/2024-08/Federal_Government_Cybersecurity_Incident_and_Vulnerability_Response_Playbooks_508C.pdf) · [Материалы SANS](https://www.sans.org/white-papers/the-use-of-playbooks-in-the-incident-response-process)
 
-Во вкладке **«ATT&CK»** можно искать тактики, техники и подтехники по ID и английским названиям, смотреть описания и статус, связывать техники с плейбуком и отдельными этапами. В комплект входит **Enterprise ATT&CK 20.1**. Для обновления базы выберите **«Загрузить STIX / JSON»** и откройте официальный пакет Enterprise STIX 2.1. [Данные MITRE](https://github.com/mitre-attack/attack-stix-data/blob/master/index.md)
+Во вкладке **«ATT&CK»** доступны поиск по ID и английским названиям, описания и статусы тактик, техник и подтехник. Вверху указаны версии Enterprise ATT&CK и D3FEND. Чтобы обновить ATT&CK отдельно от редактора, откройте официальный пакет Enterprise STIX 2.1 через **«Загрузить STIX / JSON»**. [Данные ATT&CK](https://github.com/mitre-attack/attack-stix-data/blob/master/index.md)
+
+В свойствах этапа откройте **«ATT&CK» → «Подобрать защитные меры»**. Для привязанной техники отображаются связанные меры **ATT&CK Mitigations** и защитные техники **D3FEND**, сопоставленные через общие артефакты. Если привязана тактика, сначала выберите одну из её техник. Для независимого поиска переключитесь на **«Весь справочник»**.
+
+Добавленные меры редактируются в **«Содержание» → «Материалы»**, где также можно создать собственную защитную меру. Описание и ссылка сохраняются в JSON и HTML, текст виден при прохождении без сети. Применимость меры и полномочия исполнителя определяет автор плейбука. [ATT&CK Mitigations](https://attack.mitre.org/mitigations/enterprise/) · [MITRE D3FEND](https://d3fend.mitre.org/)
 
 <details>
 <summary>Сборка и проверки</summary>
 
 Для разработки нужен Node.js 22 или новее. `npm run build` создаёт `dist/Playnarium.html`. `npm test` запускает тесты. Для браузерных проверок выполните `npm ci`, `npx playwright-core install chromium`, `npm run build` и `npm run test:browser`.
 
-GitHub Actions проверяет приложение на Windows и Linux. Workflow **Publish release to GitHub Pages** берёт готовый HTML из последнего стабильного релиза. Для первого запуска выберите **GitHub Actions** в **Settings → Pages → Build and deployment → Source**. Затем запустите **Publish release to GitHub Pages** из ветки `main` через **Actions → Run workflow**. [Настройки Pages](https://github.com/ISAIandCO/Playnarium/settings/pages) · [Workflow публикации](https://github.com/ISAIandCO/Playnarium/actions/workflows/pages.yml)
+GitHub Actions перед сборкой загружает актуальные стабильные каталоги MITRE. Для локального обновления выполните `npm run mitre:refresh`. Сборка `npm run build` берёт сохранённые каталоги и работает без сети.
+
+После выпуска GitHub Actions публикует на Pages HTML из последнего стабильного релиза. Его также можно опубликовать повторно через **Publish release to GitHub Pages → Run workflow**. [Workflow публикации](https://github.com/ISAIandCO/Playnarium/actions/workflows/pages.yml)
 
 </details>
 

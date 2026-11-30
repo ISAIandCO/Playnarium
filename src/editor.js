@@ -12,6 +12,7 @@
   const filesLimit = 100 * 1024 * 1024;
   const assets = JSON.parse(document.querySelector('#runner-assets').textContent);
   const builtin = Attack.normalize(globalThis.ATTACK_BUILTIN);
+  const d3fend = globalThis.D3FEND_BUILTIN;
   const { kindClass } = Graph;
   let catalog = builtin;
   let p = Model.fresh();
@@ -48,7 +49,11 @@
 
   try {
     const savedCatalog = localStorage.getItem(catalogKey);
-    if (savedCatalog) catalog = Attack.normalize(JSON.parse(savedCatalog));
+    if (savedCatalog) {
+      const saved = JSON.parse(savedCatalog);
+      const imported = Attack.normalize(saved.catalog || saved);
+      if (saved.builtinVersion === builtin.version || Attack.compareVersions(imported.version, builtin.version) > 0) catalog = imported;
+    }
   } catch {}
   try {
     const preference = JSON.parse(localStorage.getItem(panelsKey));
@@ -620,10 +625,17 @@
           area(checklist ? 'Проверка' : 'Ответ', item.label, value => { item.label = value.slice(0, 500); changed(); }, 2),
           checklist && el('label', { class: 'choice' }, el('input', { type: 'checkbox', checked: item.required, onchange: event => { item.required = event.target.checked; changed(); } }), 'Обязательный пункт')
         ], Model.maxItems, item => { node.edges.forEach(edge => { if (edge.when) edge.when = edge.when.filter(id => id !== item.id); }); }),
-      listEditor('Материалы', 'Добавить материал', node.materials, () => ({ type: 'note', title: '', value: '' }), item => [
-        field('Тип материала', options(Model.materials, item.type, value => { item.type = value; changed(); })),
+      listEditor('Материалы', 'Добавить материал', node.materials, () => ({ type: 'note', title: '', value: '' }), (item, refresh) => [
+        field('Тип материала', options(Model.materials, item.type, value => {
+          const changesSource = item.type === 'defense' || value === 'defense';
+          item.type = value;
+          if (value !== 'defense') delete item.url;
+          changed();
+          if (changesSource) refresh();
+        })),
         textField('Подпись', item.title, value => { item.title = value; changed(); }, { maxlength: 180 }),
-        area('Текст или HTTPS-ссылка', item.value, value => { item.value = value; changed(); }, 3)
+        area('Текст или HTTPS-ссылка', item.value, value => { item.value = value; changed(); }, 3),
+        item.type === 'defense' && textField('Источник (HTTPS)', item.url || '', value => { item.url = value.trim(); changed(); }, { maxlength: 2000 })
       ], Model.maxItems)
     ];
   }
@@ -706,7 +718,9 @@
       p.start === node.id ? el('span', { class: 'tag' }, 'Начальный') : button('Сделать начальным', () => setStart(node), { class: 'plain' })),
       el('nav', { class: 'subtabs', 'aria-label': 'Свойства блока' }, Object.entries(panes).map(([id, label]) =>
         button(label, () => { pane = id; renderInspector(); }, { 'aria-pressed': pane === id ? 'true' : 'false' }))),
-      el('div', { class: 'inspector-content' }, pane === 'details' ? properties(node) : pane === 'edges' ? transitions(node) : pane === 'fields' ? editableFields(node) : tagEditor(node.attack)),
+      el('div', { class: 'inspector-content' }, pane === 'details' ? properties(node) : pane === 'edges' ? transitions(node) : pane === 'fields' ? editableFields(node) :
+        [tagEditor(node.attack), el('section', { class: 'property-section' }, el('h3', {}, 'Защитные меры'),
+          button('Подобрать защитные меры', () => defensePicker(node), { class: 'dashed' }))]),
       el('div', { class: 'inspector-actions' },
         button('Копировать блок', () => addNode(node.type, node), { class: 'plain' }),
         button('Выгрузить блок', () => json(ExportPlaybook.safeName(node.title) + '.block.json',
@@ -909,19 +923,66 @@
     modal('Привязка Enterprise ATT&CK ' + catalog.version, catalogList(callback));
   }
 
+  function defensePicker(node) {
+    const attached = new Set(node?.attack);
+    const active = catalog.entries.filter(entry => entry.status === 'active' && entry.kind !== 'tactic');
+    const linked = active.filter(entry => attached.has(entry.id)).map(entry => entry.id);
+    const tacticTechniques = active.filter(entry => !attached.has(entry.id) && entry.tactics.some(id => attached.has(id)));
+    const scopes = {
+      ...(linked.length ? { linked: 'Привязанные техники' } : {}),
+      ...(tacticTechniques.length ? { tactic: 'Выберите технику привязанной тактики' } : {}),
+      all: 'Весь справочник',
+      ...Object.fromEntries(tacticTechniques.map(entry => [entry.id, entry.id + ' · ' + entry.name]))
+    };
+    const scope = options(scopes, Object.keys(scopes)[0], refresh, { 'aria-label': 'Техника для подбора мер' });
+    const query = el('input', { type: 'search', placeholder: 'Например, M1032, D3-MFA или пароль', 'aria-label': 'Поиск защитных мер', oninput: refresh });
+    const source = options({ all: 'Все источники', attack: 'ATT&CK Mitigations', d3fend: 'D3FEND' }, 'all', refresh, { 'aria-label': 'Источник защитных мер' });
+    const items = el('div', { class: 'catalog-list' });
+    let page = 0;
+    function render() {
+      if (scope.value === 'tactic') {
+        items.replaceChildren(el('p', { class: 'muted' }, 'Выберите конкретную технику тактики или откройте весь справочник.'));
+        return;
+      }
+      const terms = query.value.trim().toLowerCase().split(/\s+/);
+      const techniques = scope.value === 'all' ? null : scope.value === 'linked' ? linked : [scope.value];
+      const matches = Defense.candidates(catalog, d3fend, techniques).filter(item =>
+        (source.value === 'all' || (source.value === 'd3fend') === (item.kind === 'D3FEND')) &&
+        terms.every(term => (item.id + ' ' + item.name + ' ' + item.description).toLowerCase().includes(term)));
+      const saved = new Set(node?.materials.map(item => item.url));
+      const visible = matches.slice(page * 20, (page + 1) * 20);
+      items.replaceChildren(el('p', { class: 'muted' }, matches.length ? 'Найдено: ' + matches.length : 'Подходящие меры не найдены. Попробуйте весь справочник или измените запрос.'),
+        ...visible.map(item => el('div', { class: 'catalog-row' },
+          el('details', { class: 'attack-entry' }, el('summary', {}, el('code', {}, item.id), ' · ' + item.name),
+            el('p', { class: 'muted' }, item.kind === 'D3FEND' ? 'D3FEND · сопоставления через артефакты' : item.kind),
+            el('p', { class: 'prose' }, item.description), link('Открыть на сайте MITRE ↗', item.url)),
+          node && button(saved.has(item.url) ? 'Добавлено' : 'Добавить ' + item.id, () => {
+            node.materials.push({ type: 'defense', title: item.id + ' · ' + item.name, value: item.description || item.name, url: item.url });
+            changed();
+            render();
+          }, { disabled: saved.has(item.url) || node.materials.length >= Model.maxItems }))),
+        matches.length > 20 && el('div', { class: 'toolbar pager' }, button('Назад', () => { page--; render(); }, { disabled: page === 0 }),
+          el('span', {}, (page + 1) + ' / ' + Math.ceil(matches.length / 20)),
+          button('Далее', () => { page++; render(); }, { disabled: (page + 1) * 20 >= matches.length })));
+    }
+    function refresh() { page = 0; render(); }
+    modal('Защитные меры MITRE', el('div', { class: 'catalog' },
+      el('p', { class: 'muted' }, 'ATT&CK предлагает меры снижения риска. Связи D3FEND выводятся через общие артефакты. Оцените применимость к своей инфраструктуре и полномочиям этапа.'),
+      node && el('p', { class: 'muted' }, 'Выбранную меру можно отредактировать во вкладке «Содержание» → «Материалы».'),
+      el('div', { class: 'catalog-controls' }, query, source, node && scope), items));
+    refresh();
+  }
+
   async function importCatalog() {
     try {
       const content = await pick('.json,application/json', filesLimit);
       if (content === null) return;
       const parsed = JSON.parse(content);
       const next = parsed?.format === Attack.format ? Attack.normalize(parsed) : Attack.fromStix(parsed);
-      const version = value => value.split('.').map(Number);
-      const [major, minor] = version(next.version);
-      const [oldMajor, oldMinor] = version(catalog.version);
-      if ((major < oldMajor || (major === oldMajor && minor < oldMinor)) && !confirm('У файла более ранняя версия ATT&CK. Продолжить замену?')) return;
+      if (Attack.compareVersions(next.version, catalog.version) < 0 && !confirm('У файла более ранняя версия ATT&CK. Продолжить замену?')) return;
       catalog = next;
       try {
-        localStorage.setItem(catalogKey, JSON.stringify(catalog));
+        localStorage.setItem(catalogKey, JSON.stringify({ builtinVersion: builtin.version, catalog }));
         report('Установлена база Enterprise ATT&CK ' + catalog.version + '.');
       } catch {
         report('Обновление действует до закрытия этой вкладки. Сохраните компактную копию для повторного импорта.', true);
@@ -933,9 +994,10 @@
   function attackPage() {
     app.replaceChildren(el('section', { class: 'page' }, el('div', { class: 'page-head' },
       el('div', {}, el('h1', {}, 'Enterprise ATT&CK ' + catalog.version),
-        el('p', { class: 'muted' }, 'Привязывайте технику к наблюдаемому поведению. Статусы отзыва и замены берутся из MITRE.')),
+        el('p', { class: 'muted' }, 'Привязывайте технику к наблюдаемому поведению. D3FEND ' + d3fend.version + ' доступен в справочнике защитных мер.')),
       el('div', { class: 'toolbar' }, button('Загрузить STIX / JSON', importCatalog, { class: 'primary' }),
         button('Выгрузить базу', () => json('Enterprise-ATTACK-' + catalog.version + '.json', catalog)),
+        button('Защитные меры', () => defensePicker()),
         catalog !== builtin && button('Вернуть встроенную', () => {
           catalog = builtin;
           try { localStorage.removeItem(catalogKey); } catch {}
@@ -943,7 +1005,9 @@
         }))),
       catalogList(),
       el('footer', { class: 'attack-footer' }, link('Официальные пакеты STIX 2.1 ↗', Attack.source),
-        el('p', {}, Attack.copyright), el('p', {}, Attack.license), link('Условия использования ↗', Attack.terms))));
+        el('p', {}, Attack.copyright), el('p', {}, Attack.license), link('Условия использования ATT&CK ↗', Attack.terms),
+        el('p', {}, link('Онтология D3FEND ↗', Defense.source)),
+        el('p', {}, Defense.copyright), el('p', {}, Defense.license), link('Условия использования D3FEND ↗', Defense.terms))));
   }
 
   function switchView(next) {

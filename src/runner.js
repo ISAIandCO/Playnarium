@@ -157,7 +157,8 @@
       node.materials.map(material => el('section', { class: 'material ' + material.type },
         el('h3', {}, material.title || Model.materials[material.type]),
         material.type === 'link' ? link('Открыть ссылку ↗', material.value)
-          : ['command', 'query'].includes(material.type) ? el('pre', {}, material.value) : el('p', { class: 'prose' }, material.value))),
+          : ['command', 'query'].includes(material.type) ? el('pre', {}, material.value) : el('p', { class: 'prose' }, material.value),
+        material.url && link('Источник ↗', material.url))),
       choices, fields,
       node.attack.length > 0 && el('details', { class: 'run-details' }, el('summary', {}, 'Связанные техники ATT&CK'),
         node.attack.map(id => attackEntry(id, entries))),
@@ -235,7 +236,9 @@
       el('details', { class: 'run-details' }, el('summary', {}, 'Источники и Enterprise ATT&CK ' + payload.catalog.version),
         p.attack.map(id => attackEntry(id, entries)),
         el('ul', {}, p.sources.map(source => el('li', {}, link(source.title, source.url)))),
-        el('p', { class: 'muted' }, Attack.copyright), el('p', { class: 'muted' }, Attack.license), UI.link('Условия использования ATT&CK ↗', Attack.terms)));
+        el('p', { class: 'muted' }, Attack.copyright), el('p', { class: 'muted' }, Attack.license), link('Условия использования ATT&CK ↗', Attack.terms),
+        p.nodes.some(node => node.materials.some(material => material.type === 'defense')) && el('div', {},
+          el('p', { class: 'muted' }, Defense.copyright), el('p', { class: 'muted' }, Defense.license), link('Условия использования D3FEND ↗', Defense.terms))));
     feedback();
     if (focusHeading) heading.focus();
   }

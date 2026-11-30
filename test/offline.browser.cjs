@@ -48,6 +48,7 @@ test('файловый редактор и плейбук работают в о
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(editorUrl);
   await page.getByRole('heading', { name: 'Новый плейбук', exact: true }).waitFor();
+  assert.match(await page.locator('link[rel="icon"]').getAttribute('href'), /^data:image\/png;base64,/);
   assert.equal(await page.locator('.graph-node').count(), 0);
   await page.getByRole('button', { name: 'Шаблоны', exact: true }).click();
   assert.equal(await page.locator('.template-card').count(), 15);
@@ -60,6 +61,17 @@ test('файловый редактор и плейбук работают в о
   await addBlock(page, 'Действие');
   await page.getByLabel('Название блока').fill('Первичный триаж');
   await page.getByLabel('Инструкция', { exact: true }).fill('Проверка источников для <алерт>');
+  await page.locator('.inspector').getByRole('button', { name: 'ATT&CK', exact: true }).click();
+  await page.getByRole('button', { name: 'Добавить из справочника' }).click();
+  await page.getByRole('searchbox', { name: 'Поиск по ATT&CK' }).fill('T1110.001');
+  await page.getByRole('button', { name: 'Привязать T1110.001', exact: true }).click();
+  await page.getByRole('button', { name: 'Подобрать защитные меры' }).click();
+  await page.getByRole('button', { name: 'Добавить M1032', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Поиск защитных мер' }).fill('D3-MFA');
+  await page.getByRole('button', { name: 'Добавить D3-MFA', exact: true }).click();
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  await page.getByRole('button', { name: 'Содержание', exact: true }).click();
+  await page.getByLabel('Подпись', { exact: true }).last().fill('D3-MFA · согласовать с группой IAM');
   await page.getByRole('button', { name: 'Свойства', exact: true }).click();
   await page.getByLabel('Название', { exact: true }).fill('Офлайн-триаж');
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
@@ -84,6 +96,7 @@ test('файловый редактор и плейбук работают в о
   assert.equal(exportFile.suggestedFilename(), 'Офлайн-триаж.html');
   const original = Export.importProject(await fs.readFile(html, 'utf8'));
   assert.equal(original.title, 'Офлайн-триаж');
+  assert.equal(original.nodes[0].materials[1].url, 'https://d3fend.mitre.org/technique/d3f:Multi-factorAuthentication/');
   const source = path.join(dir, 'source.json');
   await downloaded(page, 'Сохранить JSON', source);
   assert.deepEqual(JSON.parse(await fs.readFile(source, 'utf8')), original);
@@ -93,6 +106,8 @@ test('файловый редактор и плейбук работают в о
   await run.goto(pathToFileURL(html).href);
   assert.equal(await run.evaluate(() => document.contentType), 'text/html');
   await run.getByRole('heading', { name: 'Первичный триаж' }).waitFor();
+  await run.getByRole('heading', { name: 'D3-MFA · согласовать с группой IAM' }).waitFor();
+  assert.equal(await run.getByRole('link', { name: 'Источник ↗', exact: true }).count(), 2);
   await run.getByLabel('Инцидент / тикет').fill('SOC-01');
   await run.getByLabel('Критичность по оценке аналитика').selectOption('high');
   await run.getByLabel('Наблюдения и комментарии').fill('Проверено. <img src="https://example.org/observe">');
