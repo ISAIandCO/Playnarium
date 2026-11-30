@@ -9,7 +9,7 @@
   const filesLimit = 100 * 1024 * 1024;
   const assets = JSON.parse(document.querySelector('#runner-assets').textContent);
   const builtin = Attack.normalize(globalThis.ATTACK_BUILTIN);
-  const kindClass = { action: 'blue', checklist: 'teal', single: 'purple', multiple: 'purple', end: 'amber' };
+  const { kindClass } = Graph;
   let catalog = builtin;
   let p = Templates.open('phishing');
   let selected = '';
@@ -29,8 +29,6 @@
   let zoom = 1;
   let connectFrom = '';
   let showIssues = false;
-  const blockWidth = 210;
-  const blockHeight = 102;
 
   try {
     const savedCatalog = localStorage.getItem(catalogKey);
@@ -142,7 +140,7 @@
         dialog.addEventListener('close', () => URL.revokeObjectURL(url), { once: true });
       } else {
         download(ExportPlaybook.safeName(p.title) + '.html', html, 'text/html;charset=utf-8');
-        report('Интерактивный HTML выгружен. Его можно открыть здесь для редактирования.');
+        report('HTML со схемой выгружен. Откройте скачанный файл в браузере.');
       }
     } catch (error) { report(error.message, true); }
   }
@@ -188,11 +186,7 @@
     renderGraph();
     renderInspector();
     renderList();
-    if (scroll) {
-      const node = nodeById(id);
-      graphScroller.scrollTo({ left: Math.max(0, (node.x + blockWidth / 2) * zoom - graphScroller.clientWidth / 2),
-        top: Math.max(0, (node.y + blockHeight / 2) * zoom - graphScroller.clientHeight / 2), behavior: 'smooth' });
-    }
+    if (scroll) Graph.center(graphScroller, nodeById(id), zoom);
   }
 
   function renderList() {
@@ -206,58 +200,19 @@
       el('span', {}, node.title || 'Без названия', el('small', {}, p.start === node.id ? 'Старт · ' + Model.kinds[node.type] : Model.kinds[node.type]))));
   }
 
-  function svg(tag, attributes) {
-    const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
-    return element;
-  }
-
   function lines() {
-    const layer = canvas.querySelector('svg');
-    const defs = svg('defs', {});
-    for (const [id, fill] of [['arrow', '#72849c'], ['active-arrow', '#62e3bd']]) {
-      const marker = svg('marker', { id, viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' });
-      marker.append(svg('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill }));
-      defs.append(marker);
-    }
-    layer.replaceChildren(defs);
-    for (const node of p.nodes) {
-      node.edges.forEach((edge, i) => {
-        const target = nodeById(edge.target);
-        if (!target) return;
-        const active = node.id === selected || target.id === selected;
-        const startX = node.x + blockWidth;
-        const targetX = target.x;
-        const startY = node.y + blockHeight / 2 + (i - (node.edges.length - 1) / 2) * Math.min(12, 60 / node.edges.length);
-        const targetY = target.y + blockHeight / 2;
-        let mid = Math.max(58, Math.abs(targetX - startX) / 2);
-        if (targetX < startX) mid = Math.max(47, Math.min(125, mid));
-        const d = target.id === node.id
-          ? 'M ' + startX + ' ' + startY + ' C ' + (startX + 82) + ' ' + startY + ' ' + (startX + 82) + ' ' + (node.y + 145) + ' ' + (node.x + 145) + ' ' + (node.y + blockHeight)
-          : 'M ' + startX + ' ' + startY + ' C ' + (startX + mid) + ' ' + startY + ' ' + (targetX - mid) + ' ' + targetY + ' ' + targetX + ' ' + targetY;
-        const line = svg('path', { d, class: active ? 'wire active' : 'wire', 'marker-end': active ? 'url(#active-arrow)' : 'url(#arrow)' });
-        if (edge.loopReason) line.setAttribute('stroke-dasharray', '6 5');
-        const title = svg('title', {});
-        title.textContent = edge.label || (edge.fallback ? 'Иначе' : target.title);
-        line.append(title);
-        layer.append(line);
-        if (edge.label) {
-          const label = svg('text', { x: (startX + targetX) / 2, y: (startY + targetY) / 2 - 7, class: active ? 'wire-label active' : 'wire-label', 'text-anchor': 'middle' });
-          label.textContent = edge.label.length > 22 ? edge.label.slice(0, 20) + '…' : edge.label;
-          layer.append(label);
-        }
-      });
-    }
+    Graph.draw(canvas.querySelector('svg'), p.nodes,
+      (node, edge) => node.id === selected || edge.target === selected ? 'active' : 'idle',
+      { idle: '#72849c', active: '#62e3bd' });
   }
 
   function canvasSize() {
-    canvas.style.width = Math.max(960, ...p.nodes.map(node => node.x + blockWidth + 140)) + 'px';
-    canvas.style.height = Math.max(620, ...p.nodes.map(node => node.y + blockHeight + 132)) + 'px';
+    Graph.resize(canvas, p.nodes, 960, 620);
   }
 
   function renderGraph() {
     if (!canvas) return;
-    const layer = svg('svg', { class: 'wires', 'aria-hidden': 'true' });
+    const layer = Graph.svg('svg', { class: 'wires', 'aria-hidden': 'true' });
     canvas.replaceChildren(layer);
     canvas.style.zoom = zoom;
     canvasSize();
@@ -267,12 +222,7 @@
         'aria-label': (node.title || 'Без названия') + ' · ' + Model.kinds[node.type],
         'aria-pressed': node.id === selected ? 'true' : 'false'
       });
-      element.style.left = node.x + 'px';
-      element.style.top = node.y + 'px';
-      element.append(el('small', {}, el('span', { class: 'dot ' + kindClass[node.type] }),
-        Model.kinds[node.type], p.start === node.id && el('b', {}, 'Старт')),
-      el('strong', {}, node.title || 'Без названия'),
-      el('span', { class: 'node-footer' }, Model.roles[node.role]));
+      Graph.card(element, node, p.start === node.id);
       element.addEventListener('pointerdown', event => {
         if (event.button !== 0 || connectFrom) return;
         const start = { x: event.clientX, y: event.clientY, left: node.x, top: node.y };
@@ -509,7 +459,7 @@
   }
 
   function zoomTo(value) {
-    zoom = Math.max(.25, Math.min(1.5, value));
+    zoom = Graph.clampZoom(value);
     renderGraph();
     document.querySelector('#zoom-level').textContent = Math.round(zoom * 100) + '%';
   }

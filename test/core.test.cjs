@@ -44,6 +44,7 @@ test('точное сочетание ответов, ветка «Иначе» 
   const p = graph();
   const [question, normal, exception] = p.nodes;
   assert.deepEqual(Model.validate(p, catalog), []);
+  assert.equal(Model.transition(question, []), undefined);
   assert.equal(Model.transition(question, ['one']).target, normal.id);
   assert.equal(Model.transition(question, ['two', 'one']).target, exception.id);
   question.edges.shift();

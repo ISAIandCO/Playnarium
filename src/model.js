@@ -82,6 +82,7 @@
   const isQuestion = node => node.type === 'single' || node.type === 'multiple';
   function transition(node, answers) {
     if (!isQuestion(node)) return node.edges[0];
+    if (!answers.length) return;
     return node.edges.find(edge => !edge.fallback && key(edge.when) === key(answers))
       || node.edges.find(edge => edge.fallback);
   }

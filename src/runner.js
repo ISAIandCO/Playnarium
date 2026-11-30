@@ -179,9 +179,37 @@
         feedback();
       } }), el('span', {}, 'Хранить состояние в этом браузере')),
       el('p', { class: 'muted' }, 'Файлы состояния и отчётов содержат введённый текст. Храните их в утверждённом месте.'));
+    const passPanel = el('section', { id: 'pass-panel', role: 'tabpanel', 'aria-labelledby': 'pass-tab' },
+      metadata, tools, el('div', { class: 'run-layout' }, progress, card));
+    const graphPanel = el('section', { id: 'graph-panel', role: 'tabpanel', 'aria-labelledby': 'graph-tab', hidden: true });
+    const passTab = button('Прохождение', () => switchTab(false), { id: 'pass-tab', role: 'tab', 'aria-controls': 'pass-panel', 'aria-selected': 'true' });
+    const graphTab = button('Схема', () => switchTab(true), { id: 'graph-tab', role: 'tab', 'aria-controls': 'graph-panel', 'aria-selected': 'false', tabindex: '-1' });
+    const tabs = el('div', { class: 'run-tabs', role: 'tablist', 'aria-label': 'Вид плейбука', onkeydown: event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const showGraph = event.key === 'End' || (event.key !== 'Home' && event.target === passTab);
+      switchTab(showGraph);
+      (showGraph ? graphTab : passTab).focus();
+    } }, passTab, graphTab);
+
+    let graph;
+    function switchTab(showGraph) {
+      passTab.setAttribute('aria-selected', String(!showGraph));
+      graphTab.setAttribute('aria-selected', String(showGraph));
+      passTab.tabIndex = showGraph ? -1 : 0;
+      graphTab.tabIndex = showGraph ? 0 : -1;
+      passPanel.hidden = showGraph;
+      graphPanel.hidden = !showGraph;
+      if (showGraph && !graph) {
+        graph = RunGraph.create(p, nodes, session.stages);
+        graphPanel.append(graph.element);
+        graph.show();
+      }
+    }
+
     root.replaceChildren(
       el('header', { class: 'run-header' }, el('p', { class: 'brand' }, 'Playnarium'), el('h1', {}, p.title), p.summary && el('p', { class: 'prose muted' }, p.summary)),
-      metadata, tools, el('div', { class: 'run-layout' }, progress, card),
+      tabs, passPanel, graphPanel,
       el('details', { class: 'run-details' }, el('summary', {}, 'Источники и Enterprise ATT&CK ' + payload.catalog.version),
         p.attack.map(id => attackEntry(id, entries)),
         el('ul', {}, p.sources.map(source => el('li', {}, link(source.title, source.url)))),

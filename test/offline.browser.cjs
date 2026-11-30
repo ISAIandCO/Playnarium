@@ -19,6 +19,7 @@ async function chooseFile(page, label, file) {
 async function downloaded(page, label, target) {
   const [item] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: label, exact: true }).click()]);
   await item.saveAs(target);
+  return item;
 }
 
 test('файловый редактор и плейбук работают в офлайн-браузере', { timeout: 45000 }, async t => {
@@ -51,10 +52,15 @@ test('файловый редактор и плейбук работают в о
   await page.getByRole('button', { name: 'Проверить', exact: true }).click();
   await page.getByText('Ошибок и предупреждений нет.', { exact: false }).waitFor();
   await page.getByRole('button', { name: 'Предпросмотр', exact: true }).click();
-  await page.frameLocator('iframe').getByRole('heading', { name: 'Офлайн-триаж' }).waitFor();
+  const preview = page.frameLocator('iframe');
+  await preview.getByRole('heading', { name: 'Офлайн-триаж' }).waitFor();
+  await preview.getByRole('tab', { name: 'Схема', exact: true }).click();
+  await preview.getByRole('button', { name: 'Первичный триаж · Текущий этап' }).waitFor();
+  assert.equal(await preview.locator('.diagram-wires .wire').count(), 1);
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
   const html = path.join(dir, 'triage.html');
-  await downloaded(page, 'Экспорт HTML', html);
+  const exportFile = await downloaded(page, 'Экспорт HTML', html);
+  assert.equal(exportFile.suggestedFilename(), 'Офлайн-триаж.html');
   const original = Export.importProject(await fs.readFile(html, 'utf8'));
   assert.equal(original.title, 'Офлайн-триаж');
   const source = path.join(dir, 'source.json');
@@ -64,6 +70,7 @@ test('файловый редактор и плейбук работают в о
   const run = await context.newPage();
   run.on('pageerror', error => errors.push(error.message));
   await run.goto(pathToFileURL(html).href);
+  assert.equal(await run.evaluate(() => document.contentType), 'text/html');
   await run.getByRole('heading', { name: 'Первичный триаж' }).waitFor();
   await run.getByLabel('Инцидент / тикет').fill('SOC-01');
   await run.getByLabel('Критичность по оценке аналитика').selectOption('high');
@@ -88,6 +95,9 @@ test('файловый редактор и плейбук работают в о
   await run.getByText('Состояние и отчёт', { exact: true }).click();
   await chooseFile(run, 'Загрузить состояние', state);
   await run.waitForFunction(() => document.querySelector('.run-meta input').value === 'SOC-01');
+  await run.getByRole('tab', { name: 'Схема', exact: true }).click();
+  await run.getByRole('button', { name: 'Зафиксировать результат · Текущий итог' }).waitFor();
+  assert.equal(await run.locator('.diagram-wires .wire.taken').count(), 1);
 
   await chooseFile(page, 'Открыть JSON / HTML', html);
   await page.getByText('Плейбук открыт для редактирования.').waitFor();
@@ -113,9 +123,23 @@ test('ветки шаблона различаются и могут быть п
   const run = await context.newPage();
   await run.goto(pathToFileURL(html).href);
   const advance = () => run.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  const passTab = run.getByRole('tab', { name: 'Прохождение', exact: true });
+  const graphTab = run.getByRole('tab', { name: 'Схема', exact: true });
+  const diagram = run.getByRole('tabpanel', { name: 'Схема' });
   await advance();
   await run.getByRole('radio', { name: 'Да, срочные признаки наблюдаются' }).check();
   await run.getByText('Далее: Уведомить P1/P2 по местной матрице').waitFor();
+  await passTab.press('ArrowRight');
+  assert.equal(await graphTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await diagram.locator('.wire.taken').count(), 1);
+  assert.equal(await diagram.locator('.wire-label.next').textContent(), 'Срочно');
+  assert.equal(await diagram.locator('.diagram-node').count(), 10);
+  await diagram.getByRole('button', { name: 'Завершить как легитимное событие · Итог' }).click();
+  await diagram.getByRole('heading', { name: 'Завершить как легитимное событие' }).waitFor();
+  await diagram.getByRole('button', { name: 'К текущему этапу' }).click();
+  await diagram.getByRole('heading', { name: 'Есть признаки срочного воздействия?' }).waitFor();
+  await graphTab.press('ArrowLeft');
+  assert.equal(await run.getByRole('radio', { name: 'Да, срочные признаки наблюдаются' }).isChecked(), true);
   await advance();
   await run.getByRole('heading', { name: 'Уведомить P1/P2 по местной матрице' }).waitFor();
   await run.getByRole('button', { name: 'Назад', exact: true }).click();
@@ -129,4 +153,8 @@ test('ветки шаблона различаются и могут быть п
   await advance();
   await run.getByRole('heading', { name: 'Завершить как легитимное событие' }).waitFor();
   assert.equal(await run.locator('.run-history li').filter({ hasText: 'Уведомить P1/P2' }).count(), 0);
+  await graphTab.click();
+  assert.equal(await diagram.locator('.wire-label.taken').filter({ hasText: 'Срочно' }).count(), 0);
+  assert.equal(await diagram.locator('.wire-label.taken').filter({ hasText: 'К проверкам' }).count(), 1);
+  assert.equal(await diagram.locator('.wire-label.taken').filter({ hasText: 'Легитимно' }).count(), 1);
 });
