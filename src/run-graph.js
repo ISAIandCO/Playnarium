@@ -12,7 +12,7 @@
     const cards = new Map();
     const canvas = el('div', { class: 'diagram-canvas graph-canvas' });
     const viewport = el('div', { class: 'diagram-viewport graph-viewport', tabindex: '0', role: 'region', 'aria-label': 'Блоки и переходы' }, canvas);
-    const layer = Graph.svg('svg', { class: 'diagram-wires', 'aria-hidden': 'true' });
+    const layer = Graph.svg('svg', { class: 'diagram-wires' });
     const scale = el('span');
     const camera = Graph.camera(viewport, canvas, scale);
     const info = el('section', { class: 'diagram-info', 'aria-live': 'polite' });
@@ -48,13 +48,26 @@
       canvas.append(card);
     }
 
+    function inspectEdge(node, index) {
+      const edge = node.edges[index];
+      if (!edge) return;
+      cards.get(inspected)?.setAttribute('aria-pressed', 'false');
+      inspected = null;
+      const label = Graph.edgeLabel(node, edge);
+      const condition = Graph.edgeCondition(node, edge);
+      info.replaceChildren(el('h3', {}, label || 'Переход'),
+        condition && condition !== label && el('p', { class: 'prose' }, condition),
+        el('p', { class: 'muted' }, node.title + ' → ' + nodes.get(edge.target).title));
+    }
+
     function centerCurrent() {
       inspect(current);
       camera.center(cards.get(current.id));
     }
 
-    Graph.contextMenu(viewport, id => [
-      ...(id ? [['Показать блок', () => inspect(nodes.get(id))]] : []),
+    Graph.contextMenu(viewport, (id, _point, index) => [
+      ...(index !== null ? [['Показать переход', () => inspectEdge(nodes.get(id), index)]]
+        : id ? [['Показать блок', () => inspect(nodes.get(id))]] : []),
       ['К текущему этапу', centerCurrent],
       ['По ширине', () => camera.fit()]
     ]);
@@ -74,9 +87,10 @@
 
     return { element, show() {
       const boxes = Graph.measure(cards);
+      const paths = Graph.draw(layer, playbook.nodes, boxes, (_node, edge) => edge === next ? 'next' : followed.has(edge) ? 'taken' : 'idle',
+        { idle: '#697b8a', taken: '#0b6955', next: '#255bbe' }, { select: inspectEdge, title: id => nodes.get(id).title });
+      if (paths) boxes.set('', paths);
       Graph.resize(canvas, boxes);
-      Graph.draw(layer, playbook.nodes, boxes, (_node, edge) => edge === next ? 'next' : followed.has(edge) ? 'taken' : 'idle',
-        { idle: '#697b8a', taken: '#0b6955', next: '#255bbe' });
       camera.fit();
       camera.reveal(cards.get(current.id));
     } };

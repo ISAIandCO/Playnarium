@@ -22,6 +22,7 @@
   let graphRoot = null;
   let canvas = null;
   const cards = new Map();
+  let graphBounds;
   let nodeList = null;
   let nodeResults = null;
   let nodeCount;
@@ -276,7 +277,7 @@
   }
 
   function fitView() {
-    camera.fit(branch ? Graph.measure(cards) : undefined);
+    camera.fit(branch ? graphBounds : undefined);
   }
 
   function renderList() {
@@ -298,13 +299,14 @@
   }
 
   function lines() {
-    const boxes = Graph.measure(cards);
+    graphBounds = Graph.measure(cards);
     const visible = visibleGraph();
-    Graph.resize(canvas, boxes, 960, 620);
-    Graph.draw(canvas.querySelector('svg'), visible.nodes, boxes,
+    const paths = Graph.draw(canvas.querySelector('svg'), visible.nodes, graphBounds,
       (node, edge) => edge === editedEdge ? 'editing' : node.id === selected || edge.target === selected ? 'active' : 'idle',
       { idle: '#72849c', active: '#62e3bd', editing: '#f7bd62' },
       { select: editEdge, title: id => nodeById(id)?.title || 'Без названия', visible: visible.permits });
+    if (paths) graphBounds.set('', paths);
+    Graph.resize(canvas, graphBounds, 960, 620);
   }
 
   function renderGraph() {

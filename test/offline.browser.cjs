@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium, firefox } = require('playwright-core');
 const Export = require('../src/export.js');
+const Model = require('../src/model.js');
 
 const executablePath = process.env.PLAYNARIUM_BROWSER_EXECUTABLE;
 const browserType = process.env.PLAYNARIUM_BROWSER === 'firefox' ? firefox : chromium;
@@ -482,4 +483,94 @@ test('тестовые прохождения, дополнительные ро
   await editor.getByRole('button', { name: 'Тесты', exact: true }).click();
   await dialog.getByRole('button', { name: 'Запустить все тесты' }).click();
   await dialog.getByRole('status').filter({ hasText: 'Пройдено 1 из 1' }).waitFor();
+});
+
+test('параллельные переходы разводятся у обоих блоков, а длинные подписи полностью видны и доступны', { timeout: 45000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1560, height: 1000 } });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-parallel-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const names = [
+    'Проверить подтверждения первого ответственного и сопоставить их с заявкой',
+    'Подтверждение получено от второй команды после дополнительной проверки',
+    'Обе команды подтвердили выполнение проверки и передали достаточные сведения'
+  ];
+  const p = Model.fresh('Параллельные переходы');
+  const question = Model.newNode('multiple', 'Выбрать подтверждения', 65, 200);
+  const finish = Model.newNode('end', 'Зафиксировать итог', 720, 200);
+  question.instructions = 'Укажите, какие подтверждения появились.';
+  finish.instructions = 'Закройте проверку.';
+  question.items = [{ id: 'one', label: names[0] }, { id: 'two', label: names[1] }];
+  question.edges = [['one'], ['two'], ['one', 'two']].map((when, i) => ({ target: finish.id, when, label: i === 2 ? names[i] : '' }));
+  p.start = question.id;
+  p.nodes = [question, finish];
+  const json = path.join(dir, 'parallel.json');
+  await fs.writeFile(json, JSON.stringify(p));
+  const editor = await context.newPage();
+  await editor.goto(editorUrl);
+  await chooseFile(editor, 'Открыть JSON / HTML', json);
+  await editor.getByRole('heading', { name: p.title, exact: true }).waitFor();
+  await editor.getByRole('button', { name: 'По ширине', exact: true }).click();
+
+  async function verifyGeometry(page) {
+    const metrics = await page.locator('.wire-hit').evaluateAll(paths => paths.map(path => ({
+      from: path.getPointAtLength(0).y, to: path.getPointAtLength(path.getTotalLength()).y, d: path.getAttribute('d')
+    })));
+    assert.equal(metrics.length, 3);
+    assert.equal(new Set(metrics.map(path => path.d)).size, 3);
+    assert.ok(metrics.every((path, i) => i === 0 || (path.from - metrics[i - 1].from >= 10 && Math.abs(path.to - metrics[i - 1].to) >= 10)));
+    const captions = await page.locator('.wire-label').evaluateAll(labels => labels.map(label => {
+      const rect = label.querySelector('rect').getBBox();
+      const rows = [...label.querySelectorAll('tspan')];
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+        text: rows.map(row => row.textContent).join(''), lines: rows.length,
+        longest: Math.max(...rows.map(row => row.getComputedTextLength())) };
+    }));
+    assert.deepEqual(captions.map(caption => caption.text), names);
+    for (const [i, caption] of captions.entries()) {
+      assert.ok(caption.lines > 1);
+      assert.ok(caption.longest <= caption.width);
+      if (i) assert.ok(captions[i - 1].y + captions[i - 1].height < caption.y);
+    }
+    const cards = await page.locator('.graph-card').evaluateAll(elements => elements.map(card => ({
+      x: card.offsetLeft, y: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight
+    })));
+    for (const caption of captions) {
+      assert.ok(cards.every(card => caption.x + caption.width <= card.x || card.x + card.width <= caption.x
+        || caption.y + caption.height <= card.y || card.y + card.height <= caption.y));
+    }
+  }
+
+  await verifyGeometry(editor);
+  await editor.locator('.wire-label[data-edge-index="2"]').click();
+  assert.equal(await editor.locator('.current-edge').getByLabel('Подпись на схеме').inputValue(), names[2]);
+
+  finish.x = 380;
+  const closeFile = path.join(dir, 'close.json');
+  await fs.writeFile(closeFile, JSON.stringify(p));
+  await chooseFile(editor, 'Открыть JSON / HTML', closeFile);
+  await editor.waitForFunction(id => document.querySelector('.graph-card[data-node-id="' + id + '"]')?.offsetLeft === 380, finish.id);
+  await editor.getByRole('button', { name: 'По ширине', exact: true }).click();
+  await verifyGeometry(editor);
+
+  finish.x = question.x;
+  finish.y = 485;
+  const verticalFile = path.join(dir, 'vertical.json');
+  await fs.writeFile(verticalFile, JSON.stringify(p));
+  await chooseFile(editor, 'Открыть JSON / HTML', verticalFile);
+  await editor.waitForFunction(id => document.querySelector('.graph-card[data-node-id="' + id + '"]')?.offsetTop === 485, finish.id);
+  await editor.getByRole('button', { name: 'По ширине', exact: true }).click();
+  await verifyGeometry(editor);
+
+  const html = path.join(dir, 'parallel.html');
+  await downloaded(editor, 'Экспорт HTML', html);
+  const run = await context.newPage();
+  await run.goto(pathToFileURL(html).href);
+  await run.getByRole('checkbox', { name: names[1], exact: true }).check();
+  await run.getByRole('tab', { name: 'Схема', exact: true }).click();
+  await verifyGeometry(run);
+  assert.equal(await run.locator('.wire-label.next').getAttribute('data-edge-index'), '1');
+  await run.locator('.wire-label[data-edge-index="2"]').click();
+  await run.locator('.diagram-info').getByRole('heading', { name: names[2], exact: true }).waitFor();
 });

@@ -2,6 +2,11 @@
   'use strict';
   const { el, button } = UI;
   const kindClass = { action: 'blue', checklist: 'teal', single: 'purple', multiple: 'purple', end: 'amber' };
+  const captionContext = document.createElement('canvas').getContext('2d');
+  const captionCache = new Map();
+  const lineHeight = 16;
+  if (captionContext) captionContext.font = '600 12px system-ui, sans-serif';
+  const textWidth = value => captionContext?.measureText(value).width ?? Array.from(value).length * 12;
 
   function svg(tag, attributes = {}) {
     const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -93,7 +98,7 @@
 
     viewport.addEventListener('pointerdown', event => {
       if (drag || !event.isPrimary || (event.button !== 0 && event.button !== 1)) return;
-      if (event.button === 0 && event.target.closest('button, .wire-hit')) return;
+      if (event.button === 0 && event.target.closest('button, .wire-hit, .wire-label-hit')) return;
       event.preventDefault();
       viewport.focus({ preventScroll: true });
       viewport.setPointerCapture(event.pointerId);
@@ -160,37 +165,56 @@
     return { get zoom() { return position.zoom; }, zoomBy, worldAt, fit, center, reveal };
   }
 
-  function connection(source, target, index, count) {
-    const fromY = source.y + source.height / 2 + (index - (count - 1) / 2) * Math.min(12, 60 / count);
-    const toY = target.y + target.height / 2;
-    const sourceRight = source.x + source.width;
-    const targetRight = target.x + target.width;
-    if (source === target) {
-      const bottom = source.y + source.height;
-      return {
-        path: 'M ' + sourceRight + ' ' + fromY + ' C ' + (sourceRight + 100) + ' ' + fromY + ' '
-          + (sourceRight + 95) + ' ' + (bottom + 49) + ' ' + (sourceRight - 56) + ' ' + bottom,
-        x: sourceRight + 53, y: bottom + 11
-      };
-    }
+  function captionSize(caption, maxWidth) {
+    const key = maxWidth + ':' + caption;
+    if (captionCache.has(key)) return captionCache.get(key);
+    const lines = [];
+    const paragraphs = caption.split(/\r?\n/);
+    paragraphs.forEach((paragraph, index) => {
+      let line = '';
+      for (const word of paragraph.trim().split(/\s+/)) {
+        const next = line ? line + ' ' + word : word;
+        if (textWidth(next) <= maxWidth) {
+          line = next;
+          continue;
+        }
+        if (line) lines.push(line + ' ');
+        line = '';
+        for (const letter of word) {
+          if (line && textWidth(line + letter) > maxWidth) {
+            lines.push(line);
+            line = '';
+          }
+          line += letter;
+        }
+      }
+      lines.push(line + (index < paragraphs.length - 1 ? '\n' : ''));
+    });
+    const width = 16 + Math.ceil(Math.max(...lines.map(line => textWidth(line.trimEnd()))));
+    const size = { lines, width, height: 8 + lines.length * lineHeight };
+    if (captionCache.size >= 1500) captionCache.clear();
+    captionCache.set(key, size);
+    return size;
+  }
 
-    if (target.x <= sourceRight + 24 && source.x <= targetRight + 24) {
-      const bend = Math.max(sourceRight, targetRight) + 66;
-      return {
-        path: 'M ' + sourceRight + ' ' + fromY + ' C ' + bend + ' ' + fromY + ' ' + bend + ' ' + toY + ' ' + targetRight + ' ' + toY,
-        x: (sourceRight + targetRight + bend * 6) / 8, y: (fromY + toY) / 2 - 7
-      };
-    }
+  function edgeAttributes(route) {
+    return { 'data-node-id': route.node.id, 'data-edge-index': route.index };
+  }
 
-    const direction = Math.sign(target.x - source.x);
-    const fromX = direction > 0 ? sourceRight : source.x;
-    const toX = direction > 0 ? target.x : targetRight;
-    const bend = Math.abs(toX - fromX) / 2;
-    return {
-      path: 'M ' + fromX + ' ' + fromY + ' C ' + (fromX + direction * bend) + ' ' + fromY + ' '
-        + (toX - direction * bend) + ' ' + toY + ' ' + toX + ' ' + toY,
-      x: (fromX + toX) / 2, y: (fromY + toY) / 2 - 7
-    };
+  function labelFor(route, state, controls) {
+    const { x, y, width, height, lines } = route.label;
+    const className = 'wire-label ' + state + (controls?.select ? ' wire-label-hit' : '');
+    const group = svg('g', { class: className, 'aria-hidden': 'true', ...edgeAttributes(route) });
+    group.append(svg('rect', { x, y, width, height, rx: 5 }));
+    const text = svg('text', { 'text-anchor': 'middle' });
+    lines.forEach((line, index) => {
+      const row = svg('tspan', { x: x + width / 2, y: y + 16 + index * lineHeight });
+      row.textContent = line;
+      text.append(row);
+    });
+    group.append(text);
+    if (controls?.select) group.addEventListener('click', () => controls.select(route.node, route.index));
+    return group;
   }
 
   function draw(layer, nodes, boxes, stateFor, colors, controls) {
@@ -203,39 +227,39 @@
     const lines = [];
     const labels = [];
     const hits = [];
-    for (const node of nodes) {
-      node.edges.forEach((edge, index) => {
-        const target = boxes.get(edge.target);
-        if (!target || (controls?.visible && !controls.visible(node, edge))) return;
-        const state = stateFor(node, edge, index) || 'idle';
-        const { path, x, y } = connection(boxes.get(node.id), target, index, node.edges.length);
-        const line = svg('path', { d: path, class: 'wire ' + state, 'aria-hidden': 'true', 'marker-end': 'url(#arrow-' + state + ')' });
-        if (edge.loopReason) line.setAttribute('stroke-dasharray', '6 5');
-        lines.push(line);
-        const caption = edgeLabel(node, edge);
-        if (controls?.select) {
-          const title = 'Переход из «' + (node.title || 'Без названия') + '» в «' + controls.title(edge.target) + '»'
-            + (caption ? ' · ' + caption : '');
-          const hit = svg('path', { d: path, class: 'wire-hit', tabindex: '0', role: 'button',
-            'aria-label': title, 'aria-pressed': state === 'editing' ? 'true' : 'false', 'data-node-id': node.id, 'data-edge-index': index });
-          hit.append(svg('title'));
-          hit.firstChild.textContent = title;
-          hit.addEventListener('click', () => controls.select(node, index));
-          hit.addEventListener('keydown', event => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            event.preventDefault();
-            controls.select(node, index);
-          });
-          hits.push(hit);
-        }
-        if (caption) {
-          const label = svg('text', { x, y, class: 'wire-label ' + state, 'aria-hidden': 'true', 'text-anchor': 'middle' });
-          label.textContent = caption.length > 25 ? caption.slice(0, 24) + '…' : caption;
-          labels.push(label);
-        }
-      });
+    const routes = GraphRoutes.layout(nodes, boxes, edgeLabel, captionSize, controls?.visible || (() => true));
+
+    for (const route of routes) {
+      const { node, edge, index, path, caption, parallel } = route;
+      const state = stateFor(node, edge, index) || 'idle';
+      const line = svg('path', { d: path, class: 'wire ' + state, 'aria-hidden': 'true', 'marker-end': 'url(#arrow-' + state + ')' });
+      if (edge.loopReason) line.setAttribute('stroke-dasharray', '6 5');
+      lines.push(line);
+      if (controls?.select) {
+        const title = 'Переход из «' + (node.title || 'Без названия') + '» в «' + controls.title(edge.target) + '»'
+          + (caption ? ' · ' + caption : '');
+        const hit = svg('path', { d: path, class: 'wire-hit' + (parallel ? ' parallel' : ''), tabindex: '0', role: 'button',
+          'aria-label': title, 'aria-pressed': state === 'editing' ? 'true' : 'false', ...edgeAttributes(route) });
+        hit.append(svg('title'));
+        hit.firstChild.textContent = title;
+        hit.addEventListener('click', () => controls.select(node, index));
+        hit.addEventListener('keydown', event => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          controls.select(node, index);
+        });
+        hits.push(hit);
+      }
+      if (route.label) labels.push(labelFor(route, state, controls));
     }
-    layer.replaceChildren(defs, ...lines, ...labels, ...hits);
+    layer.replaceChildren(defs, ...lines, ...hits, ...labels);
+
+    if (!routes.length) return null;
+    const routeBounds = routes.map(route => route.bounds);
+    const x = Math.min(...routeBounds.map(box => box.x));
+    const y = Math.min(...routeBounds.map(box => box.y));
+    return { x, y, width: Math.max(...routeBounds.map(box => box.x + box.width)) - x,
+      height: Math.max(...routeBounds.map(box => box.y + box.height)) - y };
   }
 
   function card(element, node, isStart, footer = Model.roles[node.role]) {
@@ -304,12 +328,12 @@
 
     viewport.addEventListener('contextmenu', event => {
       event.preventDefault();
-      open(event.target.closest('.graph-card, .wire-hit') || viewport, event.button === 2 ? { x: event.clientX, y: event.clientY } : null);
+      open(event.target.closest('.graph-card, .wire-hit, .wire-label-hit') || viewport, event.button === 2 ? { x: event.clientX, y: event.clientY } : null);
     });
     viewport.addEventListener('keydown', event => {
       if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
       event.preventDefault();
-      open(event.target.closest('.graph-card, .wire-hit') || viewport, null);
+      open(event.target.closest('.graph-card, .wire-hit, .wire-label-hit') || viewport, null);
     });
   }
 

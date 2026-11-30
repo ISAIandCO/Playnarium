@@ -98,10 +98,10 @@ legend { color: var(--muted); padding-inline: 5px; }
 .zoom-control { display: flex; align-items: center; gap: 5px; margin-left: auto; }
 .zoom-control span { min-width: 37px; text-align: center; color: var(--muted); }
 .zoom-control button { padding-inline: 7px; }
-.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; --wire-label-bg: #192431; --wire-label-border: #425773; }
 .wire { stroke: #72849c; stroke-width: 1.8; fill: none; }
 .wire.active { stroke: var(--accent); stroke-width: 2.5; }
-.wire-label { font: 600 11px system-ui, sans-serif; fill: #b4c4d9; paint-order: stroke; stroke: #121b27; stroke-width: 4px; }
+.wire-label { fill: #d5e2ef; }
 .wire-label.active { fill: var(--accent); }
 .graph-node { background: #1c2a3b; border-color: #3d5067; box-shadow: 0 5px 14px #070c1580; border-left: 3px solid var(--blue); cursor: grab; touch-action: none; user-select: none; }
 .graph-node:active { cursor: grabbing; }
@@ -194,9 +194,7 @@ dialog iframe { width: 100%; height: min(75vh, 760px); border: 0; display: block
 .block-search { margin-bottom: 8px; }
 .search-empty { padding: 6px; }
 .wire.editing { stroke: var(--amber); stroke-width: 3; }
-.wire-label.editing { fill: var(--amber); }
-.wire-hit { fill: none; stroke: transparent; stroke-width: 14; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer; }
-.wire-hit:hover, .wire-hit:focus-visible { outline: none; stroke: #a7c5e34a; }
+.wire-label.editing { fill: var(--amber); --wire-label-border: var(--amber); }
 .repeat-row.current-edge { border-color: var(--amber); }
 .toolbar button[aria-expanded="false"] { color: var(--muted); }
 .test-panel { max-width: 740px; }

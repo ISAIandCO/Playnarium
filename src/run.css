@@ -86,11 +86,11 @@ legend { padding-inline: 4px; color: var(--muted); font-size: 13px; font-weight:
 .diagram-legend .next::before { background: #255bbe; border-color: #255bbe; }
 .diagram-viewport { height: clamp(300px, 56vh, 650px); border-block: 1px solid var(--line); background: radial-gradient(circle, #afc2cb 1px, transparent 1px) var(--diagram-bg); background-size: 22px 22px; }
 .diagram-canvas { position: relative; }
-.diagram-wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.diagram-wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; --wire-label-bg: #fff; --wire-label-border: #aabcc6; }
 .diagram-wires .wire { fill: none; stroke: #697b8a; stroke-width: 1.6; }
 .diagram-wires .wire.taken { stroke: var(--accent); stroke-width: 3; }
 .diagram-wires .wire.next { stroke: #255bbe; stroke-width: 3; }
-.diagram-wires .wire-label { font: 650 12px system-ui, sans-serif; fill: #455c6e; paint-order: stroke; stroke: var(--diagram-bg); stroke-width: 4px; }
+.diagram-wires .wire-label { fill: #455c6e; }
 .diagram-wires .wire-label.taken { fill: var(--accent); }
 .diagram-wires .wire-label.next { fill: #255bbe; }
 .diagram-node { box-shadow: 0 2px 5px #203c4520; border-left: 4px solid var(--kind); --kind: #4673a5; }
