@@ -23,6 +23,19 @@ jobs:
         with:
           node-version: '24'
       - run: npm run mitre:refresh
+      - name: Translate new and changed MITRE entries
+        shell: bash
+        run: |
+          if python3 scripts/localize-mitre.py --check; then exit 0; fi
+          dir="$RUNNER_TEMP/mitre-translation"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://argos-net.com/v1/translate-en_ru-1_9.argosmodel' -o "$dir/model.zip"
+          echo "591d743ae103752b88ffc38785c50421320f4eff93c8967e0d3d2e14d4e27811  $dir/model.zip" | sha256sum --check
+          unzip -q "$dir/model.zip" -d "$dir"
+          python3 -m venv "$dir/venv"
+          "$dir/venv/bin/pip" install 'ctranslate2==4.7.1' 'sentencepiece==0.2.1'
+          "$dir/venv/bin/python" scripts/localize-mitre.py --model "$dir/translate-en_ru-1_9"
       - uses: actions/upload-artifact@v4
         with:
           name: mitre-catalogs

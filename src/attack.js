@@ -7,6 +7,8 @@
   const copyright = '© 2026 The MITRE Corporation. This work is reproduced and distributed with the permission of The MITRE Corporation.';
   const license = "The MITRE Corporation (MITRE) hereby grants you a non-exclusive, royalty-free license to use ATT&CK® for research, development, and commercial purposes. Any copy you make for such purposes is authorized provided that you reproduce MITRE's copyright designation and this license in any such copy.";
   const terms = 'https://attack.mitre.org/resources/terms-of-use/';
+  const translation = value => typeof value?.name === 'string' && typeof value.description === 'string'
+    ? { ru: { name: value.name.slice(0, 300), description: value.description.slice(0, 28000) } } : {};
   const normalize = raw => {
     if (raw?.format !== format || !/^\d+\.\d+$/.test(raw.version) || !Array.isArray(raw.entries)) {
       throw new Error('Ожидается справочник Enterprise ATT&CK или официальный пакет STIX 2.1.');
@@ -19,7 +21,7 @@
       measures.add(item.id);
       mitigations.push({
         id: item.id, name: item.name.slice(0, 300),
-        description: typeof item.description === 'string' ? item.description.slice(0, 16000) : '',
+        description: typeof item.description === 'string' ? item.description.slice(0, 16000) : '', ...translation(item.ru),
         url: 'https://attack.mitre.org/mitigations/' + item.id + '/'
       });
     }
@@ -33,7 +35,7 @@
       const path = kind === 'tactic' ? 'tactics/' + parent : 'techniques/' + parent + (sub ? '/' + sub : '');
       return {
         id: entry.id, name: entry.name.slice(0, 300), kind,
-        description: typeof entry.description === 'string' ? entry.description.slice(0, 25000) : '',
+        description: typeof entry.description === 'string' ? entry.description.slice(0, 25000) : '', ...translation(entry.ru),
         status: ['revoked', 'deprecated'].includes(entry.status) ? entry.status : 'active',
         replacedBy: idPattern.test(entry.replacedBy) ? entry.replacedBy : '',
         tactics: Array.isArray(entry.tactics) ? entry.tactics.filter(id => /^TA\d{4}$/.test(id)) : [],
@@ -91,7 +93,7 @@
   const search = (catalog, query, kind = '', includeInactive = false) => {
     const terms = query.trim().toLowerCase().split(/\s+/);
     return catalog.entries.filter(entry => (!kind || entry.kind === kind) && (includeInactive || entry.status === 'active')
-      && terms.every(term => (entry.id + ' ' + entry.name).toLowerCase().includes(term)));
+      && terms.every(term => (entry.id + ' ' + entry.name + ' ' + (entry.ru?.name || '')).toLowerCase().includes(term)));
   };
 
   function compareVersions(first, second) {

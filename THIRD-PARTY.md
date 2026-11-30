@@ -21,3 +21,7 @@ The checked-in file `data/d3fend.json.gz` contains identifiers, definitions and 
 The MITRE Corporation (MITRE) hereby grants you a non-exclusive, royalty-free license to use D3FEND for research, development, and commercial purposes. Any copy you make for such purposes is authorized provided that you reproduce MITRE's copyright designation and this license in any such copy.
 
 [MITRE D3FEND ontology and mappings](https://d3fend.mitre.org/resources/ontology/) · [MITRE D3FEND Terms of Use](https://d3fend.mitre.org/tou/)
+
+## Russian reference text
+
+`data/mitre-ru.json.gz` contains an unofficial machine translation with terminology edits. The offline translation script uses the Argos English→Russian model (package 1.9). The model is a build tool and is not distributed in Playnarium. Source hashes bind translations to the exact English records. MITRE copyright and licensing terms also accompany localized material. [Argos model index](https://github.com/argosopentech/argospm-index)

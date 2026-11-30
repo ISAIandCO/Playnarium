@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const { el, button, field, link, json, download, pick, attackEntry, attackState } = UI;
+  const { el, button, field, link, json, download, pick, attackEntry, attackState, mitreLanguage, mitreText } = UI;
   const app = document.querySelector('#app');
   const dialog = document.querySelector('#dialog');
   const flash = document.querySelector('#flash');
@@ -13,6 +13,7 @@
   const assets = JSON.parse(document.querySelector('#runner-assets').textContent);
   const builtin = Attack.normalize(globalThis.ATTACK_BUILTIN);
   const d3fend = globalThis.D3FEND_BUILTIN;
+  const builtinEntries = new Map([...builtin.entries, ...builtin.mitigations].map(entry => [entry.id, entry]));
   const { kindClass } = Graph;
   let catalog = builtin;
   let p = Model.fresh();
@@ -52,7 +53,7 @@
     if (savedCatalog) {
       const saved = JSON.parse(savedCatalog);
       const imported = Attack.normalize(saved.catalog || saved);
-      if (saved.builtinVersion === builtin.version || Attack.compareVersions(imported.version, builtin.version) > 0) catalog = imported;
+      if (saved.builtinVersion === builtin.version || Attack.compareVersions(imported.version, builtin.version) > 0) catalog = withTranslations(imported);
     }
   } catch {}
   try {
@@ -76,6 +77,15 @@
     flash.className = error ? 'bad' : '';
     flash.hidden = false;
     flashTimer = window.setTimeout(() => { flash.hidden = true; }, error ? 11000 : 4200);
+  }
+
+  function withTranslations(source) {
+    const localize = entry => {
+      const original = builtinEntries.get(entry.id);
+      return original?.ru && entry.name === original.name && entry.description === original.description
+        ? { ...entry, ru: original.ru } : entry;
+    };
+    return { ...source, entries: source.entries.map(localize), mitigations: source.mitigations.map(localize) };
   }
 
   function autoSave() {
@@ -192,7 +202,7 @@
   async function publish(preview = false) {
     try {
       if (!exportReady()) return;
-      const html = await ExportPlaybook.make(p, catalog, assets);
+      const html = await ExportPlaybook.make(p, catalog, assets, d3fend);
       if (preview) {
         const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
         modal('Предварительный просмотр', el('iframe', { src: url, title: 'Интерактивный плейбук', sandbox: 'allow-scripts allow-downloads allow-modals' }));
@@ -932,7 +942,8 @@
       ...(linked.length ? { linked: 'Привязанные техники' } : {}),
       ...(tacticTechniques.length ? { tactic: 'Выберите технику привязанной тактики' } : {}),
       all: 'Весь справочник',
-      ...Object.fromEntries(tacticTechniques.map(entry => [entry.id, entry.id + ' · ' + entry.name]))
+      ...Object.fromEntries(tacticTechniques.map(entry => [entry.id, entry.id + ' · ' +
+        (document.documentElement.dataset.mitreLang === 'ru' ? entry.ru?.name || entry.name : entry.name)]))
     };
     const scope = options(scopes, Object.keys(scopes)[0], refresh, { 'aria-label': 'Техника для подбора мер' });
     const query = el('input', { type: 'search', placeholder: 'Например, M1032, D3-MFA или пароль', 'aria-label': 'Поиск защитных мер', oninput: refresh });
@@ -948,14 +959,14 @@
       const techniques = scope.value === 'all' ? null : scope.value === 'linked' ? linked : [scope.value];
       const matches = Defense.candidates(catalog, d3fend, techniques).filter(item =>
         (source.value === 'all' || (source.value === 'd3fend') === (item.kind === 'D3FEND')) &&
-        terms.every(term => (item.id + ' ' + item.name + ' ' + item.description).toLowerCase().includes(term)));
+        terms.every(term => [item.id, item.name, item.description, item.ru?.name, item.ru?.description].join(' ').toLowerCase().includes(term)));
       const saved = new Set(node?.materials.map(item => item.url));
       const visible = matches.slice(page * 20, (page + 1) * 20);
       items.replaceChildren(el('p', { class: 'muted' }, matches.length ? 'Найдено: ' + matches.length : 'Подходящие меры не найдены. Попробуйте весь справочник или измените запрос.'),
         ...visible.map(item => el('div', { class: 'catalog-row' },
-          el('details', { class: 'attack-entry' }, el('summary', {}, el('code', {}, item.id), ' · ' + item.name),
+          el('details', { class: 'attack-entry' }, el('summary', {}, el('code', {}, item.id), ' · ', mitreText(item.name, item.ru?.name)),
             el('p', { class: 'muted' }, item.kind === 'D3FEND' ? 'D3FEND · сопоставления через артефакты' : item.kind),
-            el('p', { class: 'prose' }, item.description), link('Открыть на сайте MITRE ↗', item.url)),
+            mitreText(item.description, item.ru?.description, true), link('Открыть на сайте MITRE ↗', item.url)),
           node && button(saved.has(item.url) ? 'Добавлено' : 'Добавить ' + item.id, () => {
             node.materials.push({ type: 'defense', title: item.id + ' · ' + item.name, value: item.description || item.name, url: item.url });
             changed();
@@ -980,9 +991,9 @@
       const parsed = JSON.parse(content);
       const next = parsed?.format === Attack.format ? Attack.normalize(parsed) : Attack.fromStix(parsed);
       if (Attack.compareVersions(next.version, catalog.version) < 0 && !confirm('У файла более ранняя версия ATT&CK. Продолжить замену?')) return;
-      catalog = next;
+      catalog = withTranslations(next);
       try {
-        localStorage.setItem(catalogKey, JSON.stringify({ builtinVersion: builtin.version, catalog }));
+        localStorage.setItem(catalogKey, JSON.stringify({ builtinVersion: builtin.version, catalog: next }));
         report('Установлена база Enterprise ATT&CK ' + catalog.version + '.');
       } catch {
         report('Обновление действует до закрытия этой вкладки. Сохраните компактную копию для повторного импорта.', true);
@@ -1005,6 +1016,7 @@
         }))),
       catalogList(),
       el('footer', { class: 'attack-footer' }, link('Официальные пакеты STIX 2.1 ↗', Attack.source),
+        el('p', {}, 'Русская версия содержит машинный перевод материалов MITRE. Переключатель US открывает оригинал.'),
         el('p', {}, Attack.copyright), el('p', {}, Attack.license), link('Условия использования ATT&CK ↗', Attack.terms),
         el('p', {}, link('Онтология D3FEND ↗', Defense.source)),
         el('p', {}, Defense.copyright), el('p', {}, Defense.license), link('Условия использования D3FEND ↗', Defense.terms))));
@@ -1051,5 +1063,6 @@
   document.querySelector('#import').addEventListener('click', openFile);
   document.querySelector('#save').addEventListener('click', saveProject);
   document.querySelector('#export').addEventListener('click', () => publish());
+  document.querySelector('.top-actions').append(mitreLanguage());
   switchView('editor');
 }());

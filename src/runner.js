@@ -1,12 +1,13 @@
 (function () {
   'use strict';
-  const { el, button, field, link, download, json, pick, attackEntry } = UI;
+  const { el, button, field, link, download, json, pick, attackEntry, mitreLanguage, mitreText } = UI;
   const root = document.querySelector('#run-root');
   const payload = JSON.parse(document.querySelector('#playnarium-data').textContent);
   const p = Model.read(payload.playbook);
   const roles = Model.rolesFor(p);
   const nodes = new Map(p.nodes.map(node => [node.id, node]));
   const entries = new Map(payload.catalog.entries.map(entry => [entry.id, entry]));
+  const defenses = new Map((payload.catalog.defenses || []).map(entry => [entry.url, entry]));
   const key = 'playnarium-run:' + payload.fingerprint;
   let session = Session.start(p, payload.fingerprint);
   let autosave = false;
@@ -78,6 +79,18 @@
     render(true);
   }
 
+  function defenseMaterial(material) {
+    const entry = defenses.get(material.url);
+    const originalTitle = entry && entry.id + ' · ' + entry.name;
+    const title = material.title === originalTitle && entry.ru?.name
+      ? mitreText(material.title, entry.id + ' · ' + entry.ru.name) : material.title || Model.materials.defense;
+    const originalBody = entry && (entry.description || entry.name);
+    const body = material.value === originalBody
+      ? mitreText(material.value, entry.ru?.description || entry.ru?.name, true) : el('p', { class: 'prose' }, material.value);
+    return el('details', { class: 'attack-entry defense-entry' }, el('summary', {}, title), body,
+      material.url && link('Источник ↗', material.url));
+  }
+
   function render(focusHeading = false) {
     const current = session.stages.at(-1);
     const node = nodes.get(current.node);
@@ -147,6 +160,7 @@
             : el('input', { ...options, type: item.type, maxlength: Model.maxFieldValue, step: item.type === 'number' ? 'any' : null });
         return field(item.label, control, item.required ? 'Обязательное поле' : '');
       }));
+    const measures = node.materials.filter(material => material.type === 'defense');
     const card = el('article', { class: 'run-card', 'aria-labelledby': 'stage-title' },
       el('div', { class: 'run-stage-meta' }, el('span', {}, 'Этап ' + session.stages.length),
         el('span', { class: 'tag ' + (node.role === 'approval' ? 'amber' : '') }, roles[node.role])),
@@ -154,11 +168,13 @@
       node.type === 'end' && el('p', { class: 'run-outcome' }, Model.disposition[node.outcome] + ' · ' + Model.severity[node.severity]),
       el('p', { class: 'prose' }, node.instructions),
       node.criteria && el('section', { class: 'criteria' }, el('h3', {}, 'Критерии решения'), el('p', { class: 'prose' }, node.criteria)),
-      node.materials.map(material => el('section', { class: 'material ' + material.type },
+      node.materials.filter(material => material.type !== 'defense').map(material => el('section', { class: 'material ' + material.type },
         el('h3', {}, material.title || Model.materials[material.type]),
         material.type === 'link' ? link('Открыть ссылку ↗', material.value)
           : ['command', 'query'].includes(material.type) ? el('pre', {}, material.value) : el('p', { class: 'prose' }, material.value),
         material.url && link('Источник ↗', material.url))),
+      measures.length > 0 && el('details', { class: 'run-details defense-list' },
+        el('summary', {}, 'Защитные меры · ' + measures.length), measures.map(defenseMaterial)),
       choices, fields,
       node.attack.length > 0 && el('details', { class: 'run-details' }, el('summary', {}, 'Связанные техники ATT&CK'),
         node.attack.map(id => attackEntry(id, entries))),
@@ -231,11 +247,13 @@
     }
 
     root.replaceChildren(
-      el('header', { class: 'run-header' }, el('p', { class: 'brand' }, 'Playnarium'), el('h1', {}, p.title), p.summary && el('p', { class: 'prose muted' }, p.summary)),
+      el('header', { class: 'run-header' }, el('div', { class: 'run-brand-row' },
+        el('p', { class: 'brand' }, 'Playnarium'), mitreLanguage()), el('h1', {}, p.title), p.summary && el('p', { class: 'prose muted' }, p.summary)),
       tabs, passPanel, graphPanel,
       el('details', { class: 'run-details' }, el('summary', {}, 'Источники и Enterprise ATT&CK ' + payload.catalog.version),
         p.attack.map(id => attackEntry(id, entries)),
         el('ul', {}, p.sources.map(source => el('li', {}, link(source.title, source.url)))),
+        el('p', { class: 'muted' }, 'Русский текст материалов MITRE — машинный перевод. Оригинал доступен через US.'),
         el('p', { class: 'muted' }, Attack.copyright), el('p', { class: 'muted' }, Attack.license), link('Условия использования ATT&CK ↗', Attack.terms),
         p.nodes.some(node => node.materials.some(material => material.type === 'defense')) && el('div', {},
           el('p', { class: 'muted' }, Defense.copyright), el('p', { class: 'muted' }, Defense.license), link('Условия использования D3FEND ↗', Defense.terms))));

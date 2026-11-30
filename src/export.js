@@ -20,7 +20,7 @@
     return M.read(data.playbook);
   }
 
-  async function make(input, catalog, assets) {
+  async function make(input, catalog, assets, d3fend) {
     const playbook = M.read(input);
     const errors = M.validate(playbook, catalog).filter(issue => issue.level === 'error');
     if (errors.length) throw new Error('Исправьте ошибки в сценарии перед экспортом.');
@@ -33,7 +33,9 @@
     const fingerprint = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
     const ids = new Set([ ...playbook.attack, ...playbook.nodes.flatMap(node => node.attack) ]);
     const entries = catalog.entries.filter(entry => ids.has(entry.id) || [...ids].some(id => id.startsWith(entry.id + '.')));
-    const payload = { format: 'playnarium-html@1', playbook, fingerprint, catalog: { version: catalog.version, entries } };
+    const urls = new Set(playbook.nodes.flatMap(node => node.materials.filter(item => item.type === 'defense').map(item => item.url)));
+    const defenses = [...(catalog.mitigations || []), ...(d3fend?.entries || [])].filter(entry => urls.has(entry.url));
+    const payload = { format: 'playnarium-html@1', playbook, fingerprint, catalog: { version: catalog.version, entries, defenses } };
     const script = assets.script.replace(/<\/script/gi, '<\\/script');
     const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
     return '<!doctype html><html lang="ru"><head><meta charset="utf-8">'

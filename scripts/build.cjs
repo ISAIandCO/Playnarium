@@ -1,20 +1,31 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { gunzipSync } = require('node:zlib');
 const project = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(project, file), 'utf8');
 const concat = files => files.map(read).join('\n');
 const escapeScript = value => value.replace(/<\/script/gi, '<\\/script');
 const core = ['src/attack.js', 'src/defense.js', 'src/model.js', 'src/dom.js', 'src/graph-routes.js', 'src/graph.js'];
-const runner = { css: concat(['src/run.css', 'src/graph.css']), script: concat([...core, 'src/session.js', 'src/run-graph.js', 'src/runner.js']) };
-const dataset = name => gunzipSync(fs.readFileSync(path.join(project, 'data', name + '.json.gz'))).toString('utf8');
+const runner = { css: concat(['src/run.css', 'src/graph.css', 'src/mitre.css']), script: concat([...core, 'src/session.js', 'src/run-graph.js', 'src/runner.js']) };
+const dataset = name => JSON.parse(gunzipSync(fs.readFileSync(path.join(project, 'data', name + '.json.gz'))));
+const attack = dataset('enterprise-attack');
+const d3fend = dataset('d3fend');
+const { entries: translations } = dataset('mitre-ru');
+for (const entry of [...attack.entries, ...attack.mitigations, ...d3fend.entries]) {
+  const translation = translations[entry.id];
+  if (!translation) continue;
+  const [digest, name, description] = translation;
+  const original = createHash('sha256').update(entry.name + '\0' + entry.description).digest('hex');
+  if (original === digest) entry.ru = { name, description };
+}
 const app = [concat([...core, 'src/export.js', 'src/history.js', 'src/test-cases.js', 'src/editor-tests.js']),
-  'globalThis.ATTACK_BUILTIN = ' + dataset('enterprise-attack') + ';',
-  'globalThis.D3FEND_BUILTIN = ' + dataset('d3fend') + ';',
+  'globalThis.ATTACK_BUILTIN = ' + JSON.stringify(attack) + ';',
+  'globalThis.D3FEND_BUILTIN = ' + JSON.stringify(d3fend) + ';',
   concat(['data/templates.js', 'src/editor.js'])].join('\n');
 const substitutions = {
-  STYLE: concat(['src/editor.css', 'src/graph.css']),
+  STYLE: concat(['src/editor.css', 'src/graph.css', 'src/mitre.css']),
   RUNNER: JSON.stringify(runner).replace(/</g, '\\u003c'),
   APP: escapeScript(app)
 };

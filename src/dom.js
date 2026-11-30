@@ -45,15 +45,64 @@
   }
 
   const attackState = entry => !entry ? 'Нет в используемой базе' : { active: '', deprecated: 'Устарела', revoked: 'Отозвана' }[entry.status];
+
+  function mitreLanguage() {
+    const group = el('div', { class: 'mitre-language', role: 'group', 'aria-label': 'Язык материалов MITRE' }, el('span', {}, 'MITRE'));
+    const choices = { ru: 'Русский перевод материалов MITRE', us: 'Английский оригинал материалов MITRE' };
+    function setLanguage(language) {
+      document.documentElement.dataset.mitreLang = language;
+      for (const control of group.querySelectorAll('button')) {
+        control.setAttribute('aria-pressed', String(control.textContent.toLowerCase() === language));
+      }
+    }
+    for (const [id, label] of Object.entries(choices)) group.append(button(id.toUpperCase(), () => setLanguage(id), { title: label }));
+    setLanguage(document.documentElement.dataset.mitreLang || 'ru');
+    return group;
+  }
+
+  const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  const decode = value => value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity, key) => {
+    if (key[0] !== '#') return entities[key.toLowerCase()];
+    const code = key[1].toLowerCase() === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1));
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+  });
+
+  function mitreMarkup(text, language) {
+    const inline = /<code(?:\s[^<>]*)?>(?<code>[\s\S]*?)<\/code>|\x60(?<tick>[^\x60\n]+)\x60|<a\s+href=["'](?<href>[^"'<>]+)["'][^<>]*>(?<anchor>[^<>]*)<\/a>|(?<image>!)?\[(?<label>[^\]\n]+)\]\((?<url>[^\s)]+)\)|\(Citation:\s*(?<citation>[^\n]*?)\)(?=\s|[().,;:]|$)|(?<br><br\s*\/?>)|(?:\*\*|<strong>|<b>)(?<bold>[^*\n<>]+)(?:\*\*|<\/strong>|<\/b>)|<\/?(?<tag>p|b|i|em|strong|ul|ol|li|div|span|code|a|img|iframe|script|style|pre|h[1-6])(?:\s[^<>]*)?\/?>/gi;
+    const contents = [];
+    let end = 0;
+    for (const match of text.matchAll(inline)) {
+      contents.push(decode(text.slice(end, match.index)));
+      const { code, tick, href, anchor, image, label, url, citation, br, bold, tag } = match.groups;
+      if (code !== undefined || tick) contents.push(el('code', {}, decode(code ?? tick)));
+      else if (href || url) contents.push(image ? decode(label) : link(decode(anchor ?? label), decode(href || url)));
+      else if (citation) contents.push(el('small', { class: 'mitre-citation' }, (language === 'ru' ? ' (Источник: ' : ' (Source: ') + decode(citation) + ')'));
+      else if (bold) contents.push(el('strong', {}, decode(bold)));
+      else if (br || /^(?:p|li|div|pre|h[1-6])$/i.test(tag)) contents.push('\n');
+      end = match.index + match[0].length;
+    }
+    contents.push(decode(text.slice(end)));
+    return contents;
+  }
+
+  function mitreText(original, russian, prose = false) {
+    const variant = (value, lang, className) => el(prose ? 'p' : 'span', {
+      lang, class: [prose ? 'prose mitre-prose' : '', className].filter(Boolean).join(' ')
+    }, prose ? mitreMarkup(value, lang) : value);
+    return !russian || russian === original ? variant(original, 'en-US')
+      : [variant(russian, 'ru', 'mitre-ru'), variant(original, 'en-US', 'mitre-us')];
+  }
+
   function attackEntry(id, entries) {
     const entry = entries.get(id);
     const warning = attackState(entry);
-    return el('details', { class: 'attack-entry' }, el('summary', {}, el('code', {}, id), entry ? ' · ' + entry.name : '', warning && el('span', { class: 'tag amber' }, warning)),
-      entry && el('p', { class: 'prose' }, entry.description),
+    return el('details', { class: 'attack-entry' }, el('summary', {}, el('code', {}, id),
+      entry && [' · ', mitreText(entry.name, entry.ru?.name)], warning && el('span', { class: 'tag amber' }, warning)),
+      entry && mitreText(entry.description, entry.ru?.description, true),
       entry?.replacedBy && el('p', {}, 'Замена согласно MITRE: ', el('code', {}, entry.replacedBy)),
       entry?.tactics?.length > 0 && el('p', {}, 'Тактики: ', entry.tactics.join(', ')),
       entry && link('Открыть на MITRE ATT&CK ↗', entry.url));
   }
 
-  globalThis.UI = { el, button, field, link, download, json, pick, attackState, attackEntry };
+  globalThis.UI = { el, button, field, link, download, json, pick, attackState, attackEntry, mitreLanguage, mitreText };
 }());

@@ -1,0 +1,8 @@
+.mitre-language { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 650; }
+.mitre-language span { margin-inline-end: 3px; }
+.mitre-language button { min-height: 30px; padding: 3px 8px; }
+.mitre-language button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+:root:not([data-mitre-lang="us"]) .mitre-us,
+:root[data-mitre-lang="us"] .mitre-ru { display: none; }
+.mitre-prose code { font-size: .92em; }
+.mitre-citation { color: var(--muted); }

@@ -31,6 +31,7 @@ summary { cursor: pointer; font-weight: 650; }
 .prose { white-space: pre-wrap; overflow-wrap: anywhere; }
 .run-header { display: grid; gap: 7px; padding: 22px 25px; background: #142d34; color: #f4fbfa; border-radius: 12px; margin-bottom: 13px; }
 .run-header .muted { color: #c4d8d9; }
+.run-brand-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .brand { font-size: 13px; font-weight: 700; color: #8be5cf; }
 .run-meta { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 12px; }
 .field { display: grid; gap: 4px; min-width: 0; font-weight: 600; }
@@ -63,6 +64,7 @@ legend { padding-inline: 4px; color: var(--muted); font-size: 13px; font-weight:
 .attack-entry { margin: 6px 0; overflow-wrap: anywhere; }
 .attack-entry summary { font-weight: 500; }
 .attack-entry code { color: var(--accent); font-weight: 650; }
+.defense-entry { padding: 6px 9px; border-radius: 5px; background: var(--shade); }
 .run-file-actions, .run-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
 .run-actions { justify-content: space-between; }
 .run-feedback { min-height: 1em; color: var(--accent); }
