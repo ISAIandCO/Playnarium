@@ -38,9 +38,10 @@
         index++;
       }
 
-      const edge = M.transition(node, selected);
+      const edges = M.matchingTransitions(node, selected);
+      const edge = edges[0];
       if (!edge?.target || !nodes.has(edge.target)) return result('error', 'Нет перехода из блока «' + node.title + '».');
-      usedEdges.push(edgeKey(node.id, node.edges.indexOf(edge)));
+      usedEdges.push(...edges.map(item => edgeKey(node.id, node.edges.indexOf(item))));
       id = edge.target;
     }
     return result('error', 'Достигнут предел в ' + M.maxTestSteps + ' посещений.');

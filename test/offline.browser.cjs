@@ -574,3 +574,51 @@ test('параллельные переходы разводятся у обои
   await run.locator('.wire-label[data-edge-index="2"]').click();
   await run.locator('.diagram-info').getByRole('heading', { name: names[2], exact: true }).waitFor();
 });
+
+test('пять отдельных условий с общей целью проходят проверку и экспорт', { timeout: 45000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1560, height: 1000 } });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-common-target-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const p = Model.fresh('Сочетания ответов');
+  const question = Model.newNode('multiple', 'Выберите наблюдаемые признаки', 65, 260);
+  const finish = Model.newNode('end', 'Подтвердить наблюдение', 720, 260);
+  question.instructions = 'Выберите один или несколько признаков.';
+  finish.instructions = 'Зафиксируйте результаты проверки.';
+  question.items = Array.from({ length: 5 }, (_, i) => ({ id: 'item' + i, label: 'Признак ' + (i + 1) }));
+  question.edges = question.items.map(({ id }) => ({ target: finish.id, when: [id] }));
+  p.start = question.id;
+  p.nodes = [question, finish];
+
+  const source = path.join(dir, 'combined.json');
+  await fs.writeFile(source, JSON.stringify(p));
+  const editor = await context.newPage();
+  await editor.goto(editorUrl);
+  await chooseFile(editor, 'Открыть JSON / HTML', source);
+  await editor.getByRole('heading', { name: p.title, exact: true }).waitFor();
+  await editor.getByRole('button', { name: 'Проверить', exact: true }).click();
+  await editor.getByText('Ошибок и предупреждений нет.', { exact: false }).waitFor();
+
+  const html = path.join(dir, 'combined.html');
+  await downloaded(editor, 'Экспорт HTML', html);
+  const run = await context.newPage();
+  await run.goto(pathToFileURL(html).href);
+  for (const item of question.items) await run.getByRole('checkbox', { name: item.label, exact: true }).check();
+  await run.getByRole('tab', { name: 'Схема', exact: true }).click();
+  assert.equal(await run.locator('.wire.next').count(), 5);
+  await run.getByRole('tab', { name: 'Прохождение', exact: true }).click();
+  await run.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  await run.getByRole('heading', { name: finish.title, exact: true }).waitFor();
+  await run.getByRole('tab', { name: 'Схема', exact: true }).click();
+  assert.equal(await run.locator('.wire.taken').count(), 5);
+
+  question.type = 'single';
+  question.edges[4].when = question.edges[0].when;
+  await fs.writeFile(source, JSON.stringify(p));
+  await chooseFile(editor, 'Открыть JSON / HTML', source);
+  await editor.getByRole('button', { name: question.title + ' · Один ответ', exact: true }).waitFor();
+  await editor.getByRole('button', { name: 'Проверить', exact: true }).click();
+  await editor.getByRole('button', { name: /Нет перехода для отдельных ответов.*Признак 5/ }).click();
+  assert.equal(await editor.getByRole('button', { name: 'Переходы', exact: true }).getAttribute('aria-pressed'), 'true');
+});

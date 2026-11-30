@@ -110,11 +110,71 @@
 
   const key = items => [...items].sort().join(',');
   const isQuestion = node => node.type === 'single' || node.type === 'multiple';
-  function transition(node, answers) {
-    if (!isQuestion(node)) return node.edges[0];
-    if (!answers.length) return;
-    return node.edges.find(edge => !edge.fallback && key(edge.when) === key(answers))
+  function shareTarget(edges) {
+    const target = edges[0]?.target;
+    return Boolean(target && edges.every(edge => edge?.target === target));
+  }
+
+  function matchingTransitions(node, answers) {
+    if (!isQuestion(node)) return node.edges.slice(0, 1);
+    if (!answers.length) return [];
+    const signature = key(answers);
+    const exact = node.edges.find(edge => !edge.fallback && key(edge.when) === signature)
       || node.edges.find(edge => edge.fallback);
+    if (exact) return [exact];
+    if (node.type !== 'multiple' || answers.length < 2) return [];
+
+    const singles = answers.map(answer => node.edges.find(edge => !edge.fallback && edge.when.length === 1 && edge.when[0] === answer));
+    return shareTarget(singles) ? singles : [];
+  }
+
+  const transition = (node, answers) => matchingTransitions(node, answers)[0];
+
+  function validateQuestion(node, choices, add) {
+    const fallback = node.edges.filter(edge => edge.fallback);
+    if (fallback.length > 1) add('Допускается только один переход «Иначе».');
+    const rules = new Map();
+    for (const edge of node.edges) {
+      if (edge.fallback) continue;
+      if (!edge.when.length || edge.when.some(item => !item || !choices.has(item)) || new Set(edge.when).size !== edge.when.length
+        || (node.type === 'single' && edge.when.length !== 1)) {
+        add('Проверьте ответы, указанные в условии перехода.');
+        continue;
+      }
+      const condition = key(edge.when);
+      if (rules.has(condition)) add('Два перехода имеют одинаковое условие.');
+      else rules.set(condition, edge);
+    }
+
+    const expected = node.type === 'single' ? choices.size : 2 ** choices.size - 1;
+    if (fallback.length) {
+      if (rules.size === expected) add('Ветка «Иначе» недостижима: все варианты обработаны явно.');
+      if (node.type === 'single' && !rules.size) add('Все ответы ведут по одной ветке.', 'warning');
+      return;
+    }
+
+    const titles = new Map(node.items.map(item => [item.id, item.label]));
+    const missing = [...choices].filter(id => !rules.has(id));
+    if (missing.length) {
+      const names = missing.slice(0, 5).map(id => '«' + (titles.get(id) || 'Без подписи') + '»').join(', ');
+      const remaining = missing.length > 5 ? ' и ещё ' + (missing.length - 5) : '';
+      add('Нет перехода для отдельных ответов ' + names + remaining + '. Укажите их в условиях или добавьте «Иначе».');
+    }
+    if (node.type === 'single') return;
+
+    const byTarget = new Map();
+    for (const edge of rules.values()) {
+      if (edge.when.length === 1 && edge.target) byTarget.set(edge.target, (byTarget.get(edge.target) || 0) + 1);
+    }
+    // The nonempty subsets of answers sharing a destination are disjoint by target.
+    // Explicit rules contribute only combinations outside those subsets.
+    let covered = [...byTarget.values()].reduce((sum, count) => sum + 2 ** count - 1, 0);
+    for (const edge of rules.values()) {
+      if (!shareTarget(edge.when.map(id => rules.get(id)))) covered++;
+    }
+    const combinations = expected - covered - missing.length;
+    if (combinations > 0) add('Сочетания нескольких ответов без маршрута (' + combinations
+      + '). Задайте условия для этих сочетаний или добавьте «Иначе».');
   }
 
   function walk(start, neighbors) {
@@ -134,7 +194,8 @@
     const nodes = new Map(p.nodes.map(node => [node.id, node]));
     const reverse = new Map(p.nodes.map(node => [node.id, []]));
     const problems = [];
-    const issue = (message, node = '', level = 'error') => problems.push({ node, level, message });
+    const issue = (message, node = '', level = 'error', section = '') =>
+      problems.push({ node, level, message, ...(section ? { section } : {}) });
     const catalogEntries = catalog ? new Map(catalog.entries.map(entry => [entry.id, entry])) : null;
     function checkAttack(ids, node) {
       if (!catalogEntries) return;
@@ -185,27 +246,12 @@
         if (node.items.length < minimum) add('Добавьте ' + (minimum === 2 ? 'хотя бы два варианта ответа.' : 'пункты проверок.'));
         if (choices.size !== node.items.length || node.items.some(item => !item.id || !item.label.trim())) add('У пунктов должны быть уникальные ключи и непустые подписи.');
       }
-      if (node.type === 'end' && node.edges.length) add('У итогового блока не должно быть переходов.');
-      if (!isQuestion(node) && node.type !== 'end' && node.edges.length !== 1) add('У этого блока должен быть ровно один переход.');
-      if (isQuestion(node)) {
-        const fallback = node.edges.filter(edge => edge.fallback);
-        if (fallback.length > 1) add('Допускается только один переход «Иначе».');
-        const rules = new Set();
-        for (const edge of node.edges) {
-          if (edge.fallback) continue;
-          if (!edge.when.length || edge.when.some(item => !choices.has(item)) || new Set(edge.when).size !== edge.when.length
-              || (node.type === 'single' && edge.when.length !== 1)) add('Проверьте ответы, указанные в условии перехода.');
-          const condition = key(edge.when);
-          if (rules.has(condition)) add('Два перехода имеют одинаковое условие.');
-          rules.add(condition);
-        }
-        const expected = node.type === 'single' ? choices.size : 2 ** choices.size - 1;
-        if (!fallback.length && rules.size !== expected) add('Часть ответов не ведёт к следующему этапу. Добавьте переходы или ветку «Иначе».');
-        if (fallback.length && rules.size === expected) add('Ветка «Иначе» недостижима: все ответы обработаны явно.');
-        if (node.type === 'single' && !rules.size && fallback.length) add('Все ответы ведут по одной ветке.', 'warning');
-      }
+      const addTransition = (message, level) => issue(message, node.id, level, 'edges');
+      if (node.type === 'end' && node.edges.length) addTransition('У итогового блока не должно быть переходов.');
+      if (!isQuestion(node) && node.type !== 'end' && node.edges.length !== 1) addTransition('У этого блока должен быть ровно один переход.');
+      if (isQuestion(node)) validateQuestion(node, choices, addTransition);
       for (const edge of node.edges) {
-        if (!nodes.has(edge.target)) add('Не указана цель перехода или целевой блок удалён.');
+        if (!nodes.has(edge.target)) addTransition('Не указана цель перехода или целевой блок удалён.');
         else reverse.get(edge.target).push(node.id);
       }
     }
@@ -253,7 +299,7 @@
   }
 
   const api = { format, blockFormat, kinds, roles, severity, disposition, materials, fieldTypes, maxNodes, maxItems, maxLinks, maxFields, maxTests, maxTestSteps, maxFieldValue,
-    text, id, safeUrl, normalizeNode, normalizeTest, rolesFor, read, readBlock, newNode, fresh, key, isQuestion, transition, walk, validate };
+    text, id, safeUrl, normalizeNode, normalizeTest, rolesFor, read, readBlock, newNode, fresh, key, isQuestion, matchingTransitions, transition, walk, validate };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.Model = api;
 }());

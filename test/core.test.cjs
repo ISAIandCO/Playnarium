@@ -51,7 +51,7 @@ test('точное сочетание ответов, ветка «Иначе» 
   assert.equal(Model.transition(question, ['one']).target, normal.id);
   assert.equal(Model.transition(question, ['two', 'one']).target, exception.id);
   question.edges.shift();
-  assert.ok(Model.validate(p).some(item => item.message.includes('Часть ответов')));
+  assert.ok(Model.validate(p).some(item => item.message.includes('Нет перехода для отдельных ответов')));
 });
 
 test('недостижимость, отсутствующие переходы, тупики и циклы', () => {
@@ -201,4 +201,53 @@ test('описания тестов сохраняются в HTML, а иден�
   const html = await Export.make(p, catalog, assets);
   assert.equal(data(html).fingerprint, expected);
   assert.deepEqual(Export.importProject(html), p);
+});
+
+test('пять одиночных переходов в один блок покрывают все 31 сочетание', () => {
+  const p = graph();
+  const [question, finish, alternate] = p.nodes;
+  p.nodes.pop();
+  question.items = Array.from({ length: 5 }, (_, i) => ({ id: 'item' + i, label: 'Ответ ' + (i + 1) }));
+  question.edges = question.items.map(({ id }) => ({ target: finish.id, when: [id], fallback: false, loopReason: '' }));
+  const ids = question.items.map(item => item.id);
+  assert.deepEqual(Model.validate(p), []);
+  for (let mask = 1; mask < 32; mask++) {
+    const answers = ids.filter((_, i) => mask & (1 << i));
+    const matched = Model.matchingTransitions(question, answers);
+    assert.equal(matched.length, answers.length);
+    assert.ok(matched.every(edge => edge.target === finish.id));
+  }
+
+  const state = Session.start(p, 'combined');
+  state.stages[0].answers = ids;
+  Session.advance(state, p);
+  assert.equal(state.stages[1].node, finish.id);
+  assert.deepEqual(Session.restore(state, p, 'combined'), state);
+  p.tests.push({ id: 'combined', name: 'Проверка пяти ответов', expected: finish.id, answers: [{ node: question.id, selected: ids }] });
+  const suite = Cases.suite(p);
+  assert.equal(suite.results[0].passed, true);
+  assert.equal(suite.covered, 5);
+
+  p.nodes.push(alternate);
+  question.edges[4].target = alternate.id;
+  assert.equal(Model.transition(question, [ids[0], ids[4]]), undefined);
+  assert.ok(Model.validate(p).some(issue => issue.section === 'edges' && issue.message.includes('без маршрута (15).')));
+  const explicit = { target: alternate.id, when: [ids[0], ids[1]], fallback: false, loopReason: '' };
+  question.edges.push(explicit);
+  assert.deepEqual(Model.matchingTransitions(question, [ids[1], ids[0]]), [explicit]);
+  const fallback = { target: alternate.id, when: [], fallback: true, loopReason: '' };
+  question.edges.push(fallback);
+  assert.deepEqual(Model.matchingTransitions(question, [ids[2], ids[0]]), [fallback]);
+  assert.deepEqual(Model.matchingTransitions(question, [ids[1], ids[0]]), [explicit]);
+  assert.deepEqual(Model.validate(p), []);
+});
+
+test('проверка называет ответ без условия, даже если число стрелок совпадает', () => {
+  const p = graph();
+  const [question, finish, alternate] = p.nodes;
+  question.type = 'single';
+  question.edges = [finish, alternate].map(node => ({ target: node.id, when: ['one'], fallback: false, loopReason: '' }));
+  const problems = Model.validate(p).filter(issue => issue.section === 'edges');
+  assert.ok(problems.some(issue => issue.message.includes('одинаковое условие')));
+  assert.ok(problems.some(issue => issue.message.includes('«Признак 2»')));
 });

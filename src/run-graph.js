@@ -7,8 +7,8 @@
     const step = stages.at(-1);
     const current = nodes.get(step.node);
     const completed = new Set(stages.filter(stage => stage.finishedAt).map(stage => stage.node));
-    const followed = new Set(stages.slice(0, -1).map(stage => Model.transition(nodes.get(stage.node), stage.answers)));
-    const next = Model.transition(current, step.answers);
+    const followed = new Set(stages.slice(0, -1).flatMap(stage => Model.matchingTransitions(nodes.get(stage.node), stage.answers)));
+    const next = new Set(Model.matchingTransitions(current, step.answers));
     const cards = new Map();
     const canvas = el('div', { class: 'diagram-canvas graph-canvas' });
     const viewport = el('div', { class: 'diagram-viewport graph-viewport', tabindex: '0', role: 'region', 'aria-label': 'Блоки и переходы' }, canvas);
@@ -77,7 +77,7 @@
       el('div', { class: 'diagram-toolbar' }, el('div', { class: 'diagram-legend' },
         el('span', { class: 'current' }, 'Текущий этап'),
         el('span', { class: 'visited' }, 'Пройденный маршрут'),
-        next && el('span', { class: 'next' }, 'Следующий переход')),
+        next.size > 0 && el('span', { class: 'next' }, 'Следующий переход')),
       el('div', { class: 'diagram-tools', 'aria-label': 'Управление схемой' },
         button('−', () => camera.zoomBy(1 / 1.2), { 'aria-label': 'Уменьшить масштаб' }), scale,
         button('+', () => camera.zoomBy(1.2), { 'aria-label': 'Увеличить масштаб' }),
@@ -87,7 +87,7 @@
 
     return { element, show() {
       const boxes = Graph.measure(cards);
-      const paths = Graph.draw(layer, playbook.nodes, boxes, (_node, edge) => edge === next ? 'next' : followed.has(edge) ? 'taken' : 'idle',
+      const paths = Graph.draw(layer, playbook.nodes, boxes, (_node, edge) => next.has(edge) ? 'next' : followed.has(edge) ? 'taken' : 'idle',
         { idle: '#697b8a', taken: '#0b6955', next: '#255bbe' }, { select: inspectEdge, title: id => nodes.get(id).title });
       if (paths) boxes.set('', paths);
       Graph.resize(canvas, boxes);

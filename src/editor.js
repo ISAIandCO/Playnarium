@@ -565,7 +565,9 @@
     return [
       node.type === 'end' && el('p', { class: 'muted' }, 'Итоговый блок завершает прохождение. Удалите переходы, если они остались при смене типа.'),
       !question && node.type !== 'end' && el('p', { class: 'muted' }, 'Действие или чек-лист ведёт в один следующий блок.'),
-      question && el('p', { class: 'muted' }, 'Условие срабатывает при точном совпадении выбранных ответов. «Иначе» применяется к остальным ответам.'),
+      node.type === 'single' && el('p', { class: 'muted' }, 'Укажите ответ в условии перехода. «Иначе» обрабатывает ответы без отдельного перехода.'),
+      node.type === 'multiple' && el('p', { class: 'muted' },
+        'Точное сочетание имеет приоритет, затем действует «Иначе». Если ветка «Иначе» отсутствует, несколько ответов ведут в общий блок, когда у каждого из них есть отдельный переход в этот блок.'),
       listEditor('Переходы', 'Добавить переход', node.edges, () => ({ target: '', label: '', fallback: false, when: [], loopReason: '' }), (edge, refresh) => [
         field('Цель перехода', options(targets, edge.target, value => { edge.target = value; changed({ redraw: true }); })),
         textField('Подпись на схеме', edge.label || '', value => { edge.label = value; changed({ redraw: true }); }, { maxlength: 180 }),
@@ -635,7 +637,14 @@
       button('Свернуть', () => { showIssues = false; drawIssues(); }, { class: 'plain' })),
     issues.length ? el('ul', {}, issues.map(issue => el('li', { class: issue.level === 'error' ? 'bad' : 'warn' },
       el('span', {}, issue.level === 'error' ? 'Ошибка' : 'Предупреждение'),
-      issue.node ? button((nodeById(issue.node)?.title || 'Без названия') + ' · ' + issue.message, () => select(issue.node, true), { class: 'plain' })
+      issue.node ? button((nodeById(issue.node)?.title || 'Без названия') + ' · ' + issue.message, () => {
+        if (issue.section === 'edges') {
+          connectFrom = '';
+          pane = 'edges';
+          setPanel('properties', true);
+        }
+        select(issue.node, true);
+      }, { class: 'plain' })
         : el('p', {}, issue.message)))) : el('p', { class: 'good' }, 'Ошибок и предупреждений нет. Сценарий готов к экспорту.'));
   }
 
