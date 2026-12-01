@@ -926,3 +926,62 @@ test('привязка к сетке и ручное смещение линии
   await editor.reload();
   assert.equal(await snap.getAttribute('aria-pressed'), 'true');
 });
+
+test('при перетаскивании изгиба стрелка переподключается со стороны маркера', { timeout: 45000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1560, height: 1000 } });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-bend-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const p = Model.fresh('Перемещение изгиба');
+  const start = Model.newNode('action', 'Первый блок', 85, 85);
+  const end = Model.newNode('end', 'Второй блок', 400, 380);
+  start.instructions = 'Проверьте заявку.';
+  end.instructions = 'Запишите итог.';
+  start.edges = [{ target: end.id }];
+  p.start = start.id;
+  p.nodes = [start, end];
+  const source = path.join(dir, 'bend.json');
+  await fs.writeFile(source, JSON.stringify(p));
+
+  const editor = await context.newPage();
+  await editor.goto(editorUrl);
+  await chooseFile(editor, 'Открыть JSON / HTML', source);
+  await editor.getByRole('heading', { name: p.title }).waitFor();
+  const hit = editor.locator('.wire-hit');
+  await hit.press('Enter');
+  const handle = editor.getByRole('button', { name: 'Переместить линию' });
+  const first = editor.locator('.graph-card[data-node-id="' + start.id + '"]');
+  const second = editor.locator('.graph-card[data-node-id="' + end.id + '"]');
+  const [leftBox, rightBox, marker] = await Promise.all([first.boundingBox(), second.boundingBox(), handle.boundingBox()]);
+  const readEnds = path => path.evaluate(element => {
+    const from = element.getPointAtLength(0);
+    const to = element.getPointAtLength(element.getTotalLength());
+    return [from.x, from.y, to.x, to.y];
+  });
+  const [width, height] = await first.evaluate(card => [card.offsetWidth, card.offsetHeight]);
+  assert.equal((await readEnds(hit))[0], start.x + width);
+
+  const markerX = leftBox.x + leftBox.width / 2;
+  const markerY = rightBox.y - 13;
+  await editor.mouse.move(marker.x + marker.width / 2, marker.y + marker.height / 2);
+  await editor.mouse.down();
+  await editor.mouse.move(markerX, markerY, { steps: 8 });
+  const endpoints = await readEnds(hit);
+  assert.equal(endpoints[1], start.y + height);
+  assert.ok(Math.abs(endpoints[2] - end.x) < 1);
+  const movedMarker = await handle.boundingBox();
+  assert.ok(Math.abs(movedMarker.x + movedMarker.width / 2 - markerX) < 2);
+  assert.ok(Math.abs(movedMarker.y + movedMarker.height / 2 - markerY) < 2);
+  await editor.mouse.up();
+  await editor.getByRole('button', { name: 'Отменить', exact: true }).click();
+  assert.equal((await readEnds(hit))[0], start.x + width);
+  await editor.getByRole('button', { name: 'Повторить', exact: true }).click();
+
+  const html = path.join(dir, 'bend.html');
+  await downloaded(editor, 'Экспорт HTML', html);
+  const run = await context.newPage();
+  await run.goto(pathToFileURL(html).href);
+  await run.getByRole('tab', { name: 'Схема', exact: true }).click();
+  assert.deepEqual(await readEnds(run.locator('.wire-hit')), endpoints);
+});

@@ -42,6 +42,23 @@
     return best;
   }
 
+  function sideToward(box, anchor, fallback) {
+    let best = fallback;
+    let nearest = Infinity;
+    for (const [side, [nx, ny]] of Object.entries(normals)) {
+      const face = facingCenter(box, side);
+      const dx = anchor.x - face.x;
+      const dy = anchor.y - face.y;
+      if (dx * nx + dy * ny < 0) continue;
+      const distance = Math.hypot(dx, dy);
+      if (distance < nearest) {
+        nearest = distance;
+        best = side;
+      }
+    }
+    return best;
+  }
+
   function assignPorts(groups) {
     const buckets = new Map();
 
@@ -52,9 +69,17 @@
     }
 
     for (const { routes, source, target, fromSide, toSide, node, targetId, direct, loop } of groups) {
-      for (const route of routes) add(node.id, fromSide, source, route, 'from', verticalSide(fromSide) ? centerX(target) : centerY(target));
+      for (const route of routes) {
+        const side = route.sides?.fromSide || fromSide;
+        const aim = route.sides ? route.anchor : { x: centerX(target), y: centerY(target) };
+        add(node.id, side, source, route, 'from', verticalSide(side) ? aim.x : aim.y);
+      }
       const incoming = !direct && !loop ? [...routes].reverse() : routes;
-      for (const route of incoming) add(targetId, toSide, target, route, 'to', verticalSide(toSide) ? centerX(source) : centerY(source));
+      for (const route of incoming) {
+        const side = route.sides?.toSide || toSide;
+        const aim = route.sides ? route.anchor : { x: centerX(source), y: centerY(source) };
+        add(targetId, side, target, route, 'to', verticalSide(side) ? aim.x : aim.y);
+      }
     }
 
     for (const bucket of buckets.values()) {
@@ -90,17 +115,18 @@
 
   function curve(group, route, x, y) {
     const { from, to } = route;
-    if (group.direct) {
-      const [fx, fy] = normals[group.fromSide];
-      const [tx, ty] = normals[group.toSide];
+    if (group.direct || route.sides) {
+      const { fromSide, toSide } = route.sides || group;
+      const [fx, fy] = normals[fromSide];
+      const [tx, ty] = normals[toSide];
       const dx = to.x - from.x;
       const dy = to.y - from.y;
-      const startLead = Math.abs(dx * fx + dy * fy) / 4;
-      const endLead = Math.abs(dx * tx + dy * ty) / 4;
+      const startLead = route.sides ? Math.max(0, (x - from.x) * fx + (y - from.y) * fy) / 2 : Math.abs(dx * fx + dy * fy) / 4;
+      const endLead = route.sides ? Math.max(0, (x - to.x) * tx + (y - to.y) * ty) / 2 : Math.abs(dx * tx + dy * ty) / 4;
       const midLead = Math.min(startLead, endLead) / 2;
-      const sameAxis = verticalSide(group.fromSide) === verticalSide(group.toSide);
       const length = Math.hypot(dx, dy) || 1;
-      const midway = sameAxis ? [fx, fy] : [dx / length, dy / length];
+      const sameAxis = verticalSide(fromSide) === verticalSide(toSide);
+      const midway = !route.sides && sameAxis ? [fx, fy] : [dx / length, dy / length];
       const mx = midway[0] * midLead;
       const my = midway[1] * midLead;
       return 'M ' + coord(from) + ' C ' + (from.x + startLead * fx) + ' ' + (from.y + startLead * fy)
@@ -179,18 +205,32 @@
         const y = offset ? Math.max(12, automatic.y + offset.y) : automatic.y;
         route.anchor = { x, y };
         route.automatic = automatic;
-        route.path = curve(group, route, x, y);
+        if (offset) route.sides = {
+          fromSide: sideToward(source, route.anchor, group.fromSide),
+          toSide: sideToward(target, route.anchor, group.toSide)
+        };
         route.parallel = routes.length > 1;
         if (route.label) {
           route.label = { ...route.label, x: x - route.label.width / 2, y: y - route.label.height / 2 };
         }
+        top += laneSize(route) + spacing;
+      }
+    }
+
+    // Keep the offset relative to the automatic route when the moved bend changes sides.
+    if (result.some(route => route.sides)) assignPorts(groups.values());
+    for (const group of groups.values()) {
+      for (const route of group.routes) {
+        const { x, y } = route.anchor;
+        route.path = curve(group, route, x, y);
+        const clearance = group.direct || route.sides ? 0 : 22;
+        const loopPadding = group.loop && !route.sides ? 38 : 0;
         const left = Math.min(route.from.x, route.to.x, route.label?.x ?? x);
-        const upper = Math.min(route.from.y, route.to.y, (route.label?.y ?? y) - (direct ? 0 : 22));
+        const upper = Math.min(route.from.y, route.to.y, (route.label?.y ?? y) - clearance);
         route.bounds = { x: left, y: Math.max(0, upper),
           width: Math.max(route.from.x, route.to.x, (route.label?.x ?? x) + (route.label?.width || 0)) - left,
-          height: Math.max(route.from.y + (loop ? 38 : 0), route.to.y + (loop ? 38 : 0),
-            (route.label?.y ?? y) + (route.label?.height || 0) + (direct ? 0 : 22)) - Math.max(0, upper) };
-        top += laneSize(route) + spacing;
+          height: Math.max(route.from.y + loopPadding, route.to.y + loopPadding,
+            (route.label?.y ?? y) + (route.label?.height || 0) + clearance) - Math.max(0, upper) };
       }
     }
 
