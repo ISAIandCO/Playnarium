@@ -602,13 +602,18 @@ test('параллельные переходы разводятся у обои
   await editor.getByRole('heading', { name: p.title, exact: true }).waitFor();
   await editor.getByRole('button', { name: 'По ширине', exact: true }).click();
 
-  async function verifyGeometry(page) {
-    const metrics = await page.locator('.wire-hit').evaluateAll(paths => paths.map(path => ({
-      from: path.getPointAtLength(0).y, to: path.getPointAtLength(path.getTotalLength()).y, d: path.getAttribute('d')
-    })));
+  async function verifyGeometry(page, direction = 'right') {
+    const vertical = direction === 'down' || direction === 'up';
+    const axis = vertical ? 'x' : 'y';
+    const metrics = await page.locator('.wire-hit').evaluateAll(paths => paths.map(path => {
+      const { x: fromX, y: fromY } = path.getPointAtLength(0);
+      const { x: toX, y: toY } = path.getPointAtLength(path.getTotalLength());
+      return { from: { x: fromX, y: fromY }, to: { x: toX, y: toY }, d: path.getAttribute('d') };
+    }));
     assert.equal(metrics.length, 3);
     assert.equal(new Set(metrics.map(path => path.d)).size, 3);
-    assert.ok(metrics.every((path, i) => i === 0 || (path.from - metrics[i - 1].from >= 10 && Math.abs(path.to - metrics[i - 1].to) >= 10)));
+    assert.ok(metrics.every((path, i) => i === 0 || (path.from[axis] - metrics[i - 1].from[axis] >= 10
+      && Math.abs(path.to[axis] - metrics[i - 1].to[axis]) >= 10)));
     const captions = await page.locator('.wire-label').evaluateAll(labels => labels.map(label => {
       const rect = label.querySelector('rect').getBBox();
       const rows = [...label.querySelectorAll('tspan')];
@@ -620,11 +625,20 @@ test('параллельные переходы разводятся у обои
     for (const [i, caption] of captions.entries()) {
       assert.ok(caption.lines > 1);
       assert.ok(caption.longest <= caption.width);
-      if (i) assert.ok(captions[i - 1].y + captions[i - 1].height < caption.y);
+      if (i) assert.ok(captions[i - 1][axis] + captions[i - 1][vertical ? 'width' : 'height'] < caption[axis]);
     }
     const cards = await page.locator('.graph-card').evaluateAll(elements => elements.map(card => ({
       x: card.offsetLeft, y: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight
     })));
+    const [from, to] = cards;
+    for (const route of metrics) {
+      if (direction === 'right') {
+        assert.ok(Math.abs(route.from.x - (from.x + from.width)) < 1 && Math.abs(route.to.x - to.x) < 1);
+      } else {
+        assert.ok(Math.abs(route.from.y - (from.y + (direction === 'down' ? from.height : 0))) < 1
+          && Math.abs(route.to.y - (to.y + (direction === 'up' ? to.height : 0))) < 1);
+      }
+    }
     for (const caption of captions) {
       assert.ok(cards.every(card => caption.x + caption.width <= card.x || card.x + card.width <= caption.x
         || caption.y + caption.height <= card.y || card.y + card.height <= caption.y));
@@ -643,14 +657,16 @@ test('параллельные переходы разводятся у обои
   await editor.getByRole('button', { name: 'По ширине', exact: true }).click();
   await verifyGeometry(editor);
 
-  finish.x = question.x;
-  finish.y = 485;
-  const verticalFile = path.join(dir, 'vertical.json');
-  await fs.writeFile(verticalFile, JSON.stringify(p));
-  await chooseFile(editor, 'Открыть JSON / HTML', verticalFile);
-  await editor.waitForFunction(id => document.querySelector('.graph-card[data-node-id="' + id + '"]')?.offsetTop === 485, finish.id);
-  await editor.getByRole('button', { name: 'По ширине', exact: true }).click();
-  await verifyGeometry(editor);
+  const finishCard = editor.getByRole('button', { name: finish.title + ' · Итог', exact: true });
+  const cardBox = await finishCard.boundingBox();
+  const scale = cardBox.width / await finishCard.evaluate(card => card.offsetWidth);
+  const x = cardBox.x + cardBox.width / 2;
+  const y = cardBox.y + 35;
+  await editor.mouse.move(x, y);
+  await editor.mouse.down();
+  await editor.mouse.move(x + (question.x - finish.x) * scale, y + 230 * scale, { steps: 8 });
+  await verifyGeometry(editor, 'down');
+  await editor.mouse.up();
 
   const html = path.join(dir, 'parallel.html');
   await downloaded(editor, 'Экспорт HTML', html);
@@ -658,10 +674,18 @@ test('параллельные переходы разводятся у обои
   await run.goto(pathToFileURL(html).href);
   await run.getByRole('checkbox', { name: names[1], exact: true }).check();
   await run.getByRole('tab', { name: 'Схема', exact: true }).click();
-  await verifyGeometry(run);
+  await verifyGeometry(run, 'down');
   assert.equal(await run.locator('.wire-label.next').getAttribute('data-edge-index'), '1');
   await run.locator('.wire-label[data-edge-index="2"]').click();
   await run.locator('.diagram-info').getByRole('heading', { name: names[2], exact: true }).waitFor();
+
+  finish.x = question.x;
+  finish.y = 24;
+  await fs.writeFile(json, JSON.stringify(p));
+  editor.once('dialog', prompt => prompt.accept());
+  await chooseFile(editor, 'Открыть JSON / HTML', json);
+  await editor.waitForFunction(id => document.querySelector('.graph-card[data-node-id="' + id + '"]')?.offsetTop === 24, finish.id);
+  await verifyGeometry(editor, 'up');
 });
 
 test('пять отдельных условий с общей целью проходят проверку и экспорт', { timeout: 45000 }, async t => {
