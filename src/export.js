@@ -28,7 +28,8 @@
     const nodes = definition.nodes.map(({ x, y, fields, ...node }) => ({
       ...node, edges: node.edges.map(({ routeOffset, ...edge }) => edge), ...(fields.length ? { fields } : {})
     }));
-    const graph = { ...definition, nodes, ...(customRoles.length ? { customRoles } : {}) };
+    const graph = { ...definition, nodes, ...(customRoles.length ? { customRoles } : {}),
+      ...(M.taskLaunchers(playbook).size ? { taskCompletion: 'analyst-confirmation' } : {}) };
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(graph)));
     const fingerprint = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
     const ids = new Set([ ...playbook.attack, ...playbook.nodes.flatMap(node => node.attack) ]);

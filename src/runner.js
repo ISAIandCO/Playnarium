@@ -9,9 +9,7 @@
   const entries = new Map(payload.catalog.entries.map(entry => [entry.id, entry]));
   const defenses = new Map((payload.catalog.defenses || []).map(entry => [entry.url, entry]));
   const key = 'playnarium-run:' + payload.fingerprint;
-  const taskRoots = Model.taskLaunchers(p);
   let session = Session.start(p, payload.fingerprint);
-  let activeTask = '';
   let autosave = false;
   let message = '';
   let error = '';
@@ -43,20 +41,22 @@
     const lines = [p.title, 'Инцидент: ' + (report.incident || '—'), 'Аналитик: ' + (report.analyst || '—'), 'Оценка аналитика: ' + (report.severity || '—'),
       'Начало (UTC): ' + report.startedAt, 'ATT&CK: ' + report.attackVersion, 'Привязки сценария: ' + (report.attack.join(', ') || '—'), ''];
     if (report.outcome) lines.push('Итог: ' + report.outcome.title, report.outcome.disposition + ' · ' + report.outcome.severity + (report.outcome.recorded ? '' : ' · ещё не зафиксирован'), '');
-    const appendSteps = steps => steps.forEach((step, i) => {
+    report.steps.forEach((step, i) => {
       lines.push((i + 1) + '. ' + step.title + ' · ' + step.role, step.enteredAt + ' → ' + (step.finishedAt || 'в работе'));
       if (step.answers.length) lines.push('Ответы: ' + step.answers.join('; '));
       if (step.waypoint && step.finishedAt) lines.push('Промежуточный результат: ' + step.waypoint);
       if (step.attack.length) lines.push('ATT&CK: ' + step.attack.join(', '));
       step.checklist.forEach(item => lines.push((item.checked ? '[x] ' : '[ ] ') + item.label));
+      step.confirmedTasks?.forEach(task => lines.push('Подтверждено выполнение: ' + task.title));
       step.fields?.forEach(item => lines.push(item.label + ': ' + (item.value || '—')));
       if (step.note) lines.push('Наблюдения: ' + step.note);
       lines.push('');
     });
-    appendSteps(report.steps);
-    for (const task of report.tasks || []) {
-      lines.push('Параллельная задача: ' + task.title, task.completed ? 'Завершена' : 'В работе', '');
-      appendSteps(task.steps);
+    if (report.tasks?.length) {
+      lines.push('Внешние задачи');
+      for (const task of report.tasks) {
+        lines.push((task.completed ? '[x] ' : '[ ] ') + task.title + ' · ' + task.role);
+      }
     }
     download(fileStem + '.report.txt', lines.join('\n'), 'text/plain;charset=utf-8');
   }
@@ -67,7 +67,6 @@
       if (content === null) return;
       const restored = Session.restore(JSON.parse(content), p, payload.fingerprint);
       session = restored;
-      activeTask = '';
       message = 'Состояние загружено.';
       error = '';
       persist();
@@ -78,29 +77,13 @@
   }
 
   function changeStage(index) {
-    const stages = Session.route(session, activeTask);
-    const remaining = !activeTask && session.tasks?.length ? Session.taskStarts(p, stages.slice(0, index)) : null;
-    const removesTasks = remaining && session.tasks.some(task => !remaining.has(task.root));
-    const removesNotes = stages.slice(index + 1).some(step => step.note || step.answers.length || step.checks.length || Object.values(step.fields).some(Boolean));
-    if ((removesTasks || removesNotes) && !confirm(removesTasks
-      ? 'При возврате будут сброшены следующие этапы и задачи, запуск которых отменён. Продолжить?'
-      : 'При возврате ответы и наблюдения следующих этапов будут удалены. Продолжить?')) return;
-    Session.back(session, index, p, activeTask);
-    message = '';
-    error = '';
-    persist();
-    render(true);
-  }
-
-  function showFlow(root) {
-    activeTask = root;
+    const removesNotes = session.stages.slice(index + 1).some(step => step.note || step.answers.length || step.checks.length
+      || step.confirmedTasks?.length || Object.values(step.fields).some(Boolean));
+    if (removesNotes && !confirm('При возврате ответы, наблюдения и отметки о задачах на следующих этапах будут удалены. Продолжить?')) return;
+    Session.back(session, index);
     message = '';
     error = '';
     render(true);
-  }
-
-  function flowStatus(id, completed, active) {
-    return completed.has(id) ? 'Завершена' : active.has(id) ? 'В работе' : 'Не запущена';
   }
 
   function defenseMaterial(material) {
@@ -116,18 +99,10 @@
   }
 
   function render(focusHeading = false) {
-    const stages = Session.route(session, activeTask);
+    const stages = session.stages;
     const current = stages.at(-1);
     const node = nodes.get(current.node);
     const finished = () => node.type === 'end' && Boolean(current.finishedAt);
-    const locked = Boolean(activeTask && finished());
-    const tasks = session.tasks || [];
-    const active = new Set(tasks.map(task => task.root));
-    const completed = Session.completedTasks(session);
-    const waiting = node.type === 'wait' && !Model.waitsSatisfied(node, completed);
-    const openTask = id => button(nodes.get(id).title, () => showFlow(id), {
-      class: 'history-button', 'aria-pressed': activeTask === id ? 'true' : 'false'
-    });
     const status = el('div', { class: 'run-feedback', role: 'status', 'aria-live': 'polite' });
     const nextText = el('small', { class: 'muted' });
     const heading = el('h2', { id: 'stage-title', tabindex: '-1' }, node.title);
@@ -136,17 +111,12 @@
       field('Аналитик', el('input', { maxlength: 300, value: session.analyst, oninput: event => { session.analyst = event.target.value; persist(); } })),
       severityField('Критичность по оценке аналитика', session.severity, value => { session.severity = value; persist(); }, true));
     const progress = el('aside', { class: 'run-history', 'aria-label': 'Ход прохождения' },
-      taskRoots.size > 0 && el('nav', { class: 'run-flow-list', 'aria-label': 'Потоки плейбука' },
-        button('Основной поток', () => showFlow(''), { class: 'history-button', 'aria-pressed': activeTask ? 'false' : 'true' }),
-        el('h2', {}, 'Параллельные задачи'),
-        tasks.length ? el('ul', {}, tasks.map(task => el('li', {}, openTask(task.root), el('small', {}, flowStatus(task.root, completed, active)))))
-          : el('p', { class: 'muted' }, 'Задачи появятся после запуска.')),
       el('h2', {}, 'Маршрут'), el('p', { class: 'muted' }, 'Выполнено этапов: ' + stages.filter(step => step.finishedAt).length),
       el('ol', {}, stages.map((step, i) => {
         const last = i === stages.length - 1;
         const target = nodes.get(step.node);
         return el('li', { class: last ? 'current' : '' },
-          last ? el('strong', { 'aria-current': 'step' }, target.title) : locked ? target.title : button(target.title, () => changeStage(i), { class: 'history-button' }),
+          last ? el('strong', { 'aria-current': 'step' }, target.title) : button(target.title, () => changeStage(i), { class: 'history-button' }),
           target.waypoint && step.finishedAt && el('small', {}, target.waypoint));
       })));
     const choices = node.type === 'checklist' || Model.isQuestion(node) ? el('fieldset', { class: 'run-choices' },
@@ -170,7 +140,7 @@
 
     const nextButton = button('', () => {
       try {
-        Session.advance(session, p, activeTask);
+        Session.advance(session, p);
         error = '';
         message = '';
         persist();
@@ -178,12 +148,12 @@
       } catch (reason) { error = reason.message; feedback(); }
     }, { class: 'primary' });
     const actions = el('div', { class: 'run-actions' },
-      button('Назад', () => changeStage(stages.length - 2), { disabled: locked || stages.length < 2 }), nextButton);
+      button('Назад', () => changeStage(stages.length - 2), { disabled: stages.length < 2 }), nextButton);
 
     const fields = node.fields.length > 0 && el('fieldset', { class: 'run-choices stage-fields' },
       el('legend', {}, 'Данные проверки'), node.fields.map(item => {
         const value = Session.fieldValue(current.fields, item.id);
-        const options = { value, 'aria-label': item.label, required: item.required, disabled: locked, oninput: event => {
+        const options = { value, 'aria-label': item.label, required: item.required, oninput: event => {
           current.fields = { ...current.fields, [item.id]: event.target.value };
           if (finished() && Session.fieldIssue(node, current.fields)) current.finishedAt = '';
           error = '';
@@ -198,11 +168,27 @@
         return field(item.label, control, item.required ? 'Обязательное поле' : '');
       }));
     const measures = node.materials.filter(material => material.type === 'defense');
-    const gate = node.type === 'wait' && el('section', { class: 'run-wait', 'aria-label': 'Условие продолжения' },
-      el('h3', {}, 'Дождаться завершения'),
-      el('p', {}, Model.waitModes[node.waitMode]),
-      el('ul', {}, node.waitFor.map(id => el('li', {}, active.has(id) ? openTask(id) : nodes.get(id).title,
-        el('small', { class: 'muted' }, flowStatus(id, completed, active))))));
+    const priorTasks = node.type === 'wait' ? Session.taskStatus(p, stages.slice(0, -1)) : null;
+    const gate = priorTasks && el('fieldset', { class: 'run-choices run-wait' },
+      el('legend', {}, 'Подтверждение выполнения задач'),
+      el('p', { class: 'muted' }, 'Отметьте задачи, выполнение которых вы подтвердили. Условие продолжения — ' + Model.waitModes[node.waitMode].toLowerCase() + '.'),
+      node.waitFor.map(id => {
+        const task = nodes.get(id);
+        const wasConfirmed = priorTasks.confirmed.has(id);
+        const launched = priorTasks.launched.has(id);
+        const state = wasConfirmed ? 'Подтверждена ранее' : launched ? '' : 'Запрос не сделан на этом маршруте';
+        return el('label', { class: 'choice' }, el('input', {
+          type: 'checkbox', 'aria-label': task.title,
+          checked: wasConfirmed || current.confirmedTasks?.includes(id), disabled: wasConfirmed || !launched,
+          onchange: event => {
+            Session.confirmTask(session, p, id, event.target.checked);
+            graph = undefined;
+            error = '';
+            persist();
+            feedback();
+          }
+        }), el('span', {}, task.title, el('small', { class: 'muted' }, [roles[task.role], state].filter(Boolean).join(' · '))));
+      }));
     const card = el('article', { class: 'run-card', 'aria-labelledby': 'stage-title' },
       el('div', { class: 'run-stage-meta' }, el('span', {}, 'Этап ' + stages.length),
         el('span', { class: 'tag ' + (node.role === 'approval' ? 'amber' : '') }, roles[node.role])),
@@ -218,22 +204,22 @@
       measures.length > 0 && el('details', { class: 'run-details defense-list' },
         el('summary', {}, 'Защитные меры · ' + measures.length), measures.map(defenseMaterial)),
       gate, choices, fields,
-      Model.launches(node).length > 0 && el('p', { class: 'muted' }, 'При продолжении запустятся задачи: ' +
+      Model.launches(node).length > 0 && el('p', { class: 'muted' }, 'Связанные внешние задачи: ' +
         Model.launches(node).map(edge => nodes.get(edge.target).title).join(', ')),
       node.attack.length > 0 && el('details', { class: 'run-details' }, el('summary', {}, 'Связанные техники ATT&CK'),
         node.attack.map(id => attackEntry(id, entries))),
       node.waypoint && el('p', { class: 'muted' }, 'Результат этапа: ' + node.waypoint),
       field('Наблюдения и комментарии', el('textarea', {
-        rows: 4, maxlength: 16000, value: current.note, readonly: locked, placeholder: 'Краткий вывод, ID доказательств, основания решения',
+        rows: 4, maxlength: 16000, value: current.note, placeholder: 'Краткий вывод, ID доказательств, основания решения',
         oninput: event => { current.note = event.target.value; persist(); feedback(); }
       })),
       nextText, status, actions);
     function feedback() {
-      nextButton.textContent = activeTask && node.type === 'end' ? (finished() ? 'Задача завершена' : 'Завершить задачу')
-        : node.type === 'end' ? (finished() ? 'Итог зафиксирован' : 'Зафиксировать итог') : 'Продолжить';
+      const waiting = priorTasks && !Model.waitsSatisfied(node, new Set([...priorTasks.confirmed, ...(current.confirmedTasks || [])]));
+      nextButton.textContent = node.type === 'end' ? (finished() ? 'Итог зафиксирован' : 'Зафиксировать итог') : 'Продолжить';
       nextButton.disabled = finished() || waiting;
       const edge = Model.transition(node, current.answers);
-      nextText.textContent = waiting ? 'Основной поток ожидает завершения задач.' : node.type === 'end' ? ''
+      nextText.textContent = waiting ? 'Подтвердите выполнение нужных задач.' : node.type === 'end' ? ''
         : edge ? 'Далее: ' + (nodes.get(edge.target)?.title || '—') : 'Следующий этап зависит от ответа.';
       status.textContent = error || message;
       status.classList.toggle('bad', Boolean(error));
@@ -248,7 +234,6 @@
         button('Начать заново', () => {
           if (!confirm('Очистить текущее прохождение? Сохранённые файлы останутся на диске.')) return;
           session = Session.start(p, payload.fingerprint);
-          activeTask = '';
           message = '';
           error = '';
           persist();
@@ -287,8 +272,8 @@
       passPanel.hidden = showGraph;
       graphPanel.hidden = !showGraph;
       if (showGraph && !graph) {
-        graph = RunGraph.create(p, nodes, session, activeTask);
-        graphPanel.append(graph.element);
+        graph = RunGraph.create(p, nodes, session);
+        graphPanel.replaceChildren(graph.element);
         graph.show();
       }
     }

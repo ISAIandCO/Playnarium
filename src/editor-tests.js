@@ -4,7 +4,8 @@
 
   function open(playbook, modal, changed) {
     const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
-    const outcomes = playbook.nodes.filter(node => node.type === 'end');
+    const main = Model.walk([playbook.start], id => nodes.has(id) ? Model.routeEdges(nodes.get(id)).map(edge => edge.target) : []);
+    const outcomes = playbook.nodes.filter(node => node.type === 'end' && main.has(node.id));
     const titleOf = id => nodes.get(id)?.title || 'Удалённый блок';
     const box = el('div', { class: 'dialog-content test-panel' });
     const tests = playbook.tests;
@@ -12,7 +13,7 @@
 
     function list() {
       replace(box,
-        el('p', { class: 'muted' }, 'Тест проверяет основной маршрут и его итог по заданным ответам. Параллельные задачи считаются выполненными после запуска. Для проверки их прохождения используйте предпросмотр.'),
+        el('p', { class: 'muted' }, 'Тест проверяет маршрут по заданным ответам и имитирует подтверждение запрошенных задач. Ручное подтверждение можно проверить в предпросмотре.'),
         el('div', { class: 'toolbar' },
           button('Новый тест', () => edit(), { class: 'primary', disabled: tests.length >= Model.maxTests || !outcomes.length }),
           button('Запустить все тесты', () => { results = TestCases.suite(playbook); list(); }, { disabled: !tests.length })),

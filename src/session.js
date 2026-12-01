@@ -44,61 +44,62 @@
     return '';
   }
 
-  const taskDone = task => Boolean(task.stages.at(-1).finishedAt);
-  const completedTasks = session => new Set((session.tasks || []).filter(taskDone).map(task => task.root));
-  const route = (session, root) => root ? session.tasks?.find(task => task.root === root)?.stages : session.stages;
-
-  function taskStarts(playbook, stages) {
+  function taskStatus(playbook, stages) {
     const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
-    return new Set(stages.filter(step => step.finishedAt).flatMap(step => M.launches(nodes.get(step.node)).map(edge => edge.target)));
-  }
-
-  function syncTasks(session, playbook) {
-    const active = taskStarts(playbook, session.stages);
-    if (!active.size) {
-      delete session.tasks;
-      return;
+    const launched = new Set();
+    const confirmed = new Set();
+    for (const step of stages) {
+      for (const id of step.confirmedTasks || []) confirmed.add(id);
+      if (step.finishedAt) for (const edge of M.launches(nodes.get(step.node))) launched.add(edge.target);
     }
-    const previous = new Map((session.tasks || []).map(task => [task.root, task]));
-    session.tasks = [...active].map(root => previous.get(root) || { root, stages: [stage(root)] });
+    return { launched, confirmed };
   }
 
-  function advance(session, playbook, root = '') {
-    const stages = route(session, root);
-    if (!stages) throw new Error('Параллельная задача ещё не запущена.');
+  function confirmTask(session, playbook, id, checked) {
+    const current = session.stages.at(-1);
+    const node = playbook.nodes.find(item => item.id === current.node);
+    const { launched, confirmed } = taskStatus(playbook, session.stages.slice(0, -1));
+    if (node.type !== 'wait' || !node.waitFor.includes(id) || !launched.has(id) || confirmed.has(id)) {
+      throw new Error('В этом блоке нельзя изменить подтверждение выбранной задачи.');
+    }
+    const selected = new Set(current.confirmedTasks);
+    if (checked) selected.add(id);
+    else selected.delete(id);
+    if (selected.size) current.confirmedTasks = [...selected];
+    else delete current.confirmedTasks;
+  }
+
+  function advance(session, playbook) {
+    const stages = session.stages;
     const current = stages.at(-1);
     const node = playbook.nodes.find(item => item.id === current.node);
     const error = completion(node, current);
     if (error) throw new Error(error);
-    if (node.type === 'wait' && !M.waitsSatisfied(node, completedTasks(session))) {
-      throw new Error('Дождитесь завершения нужных параллельных задач.');
+    if (node.type === 'wait' && !M.waitsSatisfied(node, taskStatus(playbook, stages).confirmed)) {
+      throw new Error('Подтвердите выполнение нужных задач.');
     }
     if (node.type === 'end') {
       current.finishedAt ||= now();
       return;
     }
-    const tasks = session.tasks || [];
-    const launches = new Set(M.launches(node).map(edge => edge.target));
-    const newTasks = [...launches].filter(id => !tasks.some(task => task.root === id)).length;
-    const visits = tasks.reduce((count, task) => count + task.stages.length, session.stages.length);
-    if (visits + 1 + newTasks > maxStages) throw new Error('Достигнут предел в 1000 посещений. Сохраните результаты для передачи в SOC.');
+    if (stages.length >= maxStages) throw new Error('Достигнут предел в 1000 посещений. Сохраните результаты для передачи в SOC.');
     current.finishedAt = now();
     stages.push(stage(M.transition(node, current.answers).target));
-    if (!root && M.launches(node).length) syncTasks(session, playbook);
   }
 
-  function back(session, index, playbook, root = '') {
-    const stages = route(session, root);
-    if (!stages || (root && stages.at(-1).finishedAt) || !Number.isInteger(index) || index < 0 || index >= stages.length - 1) return;
+  function back(session, index) {
+    const stages = session.stages;
+    if (!Number.isInteger(index) || index < 0 || index >= stages.length - 1) return;
     stages.splice(index + 1);
     stages.at(-1).finishedAt = '';
-    if (!root && session.tasks) syncTasks(session, playbook);
   }
 
   function restoreRoute(raw, nodes, expected) {
     if (!Array.isArray(raw) || !raw.length || raw.length > maxStages) {
       throw new Error('Повреждена история прохождения.');
     }
+    const launched = new Set();
+    const confirmed = new Set();
     return raw.map((saved, index) => {
       const node = nodes.get(expected);
       if (!node || saved?.node !== expected || !date(saved.enteredAt)) throw new Error('История переходов не соответствует сценарию.');
@@ -122,8 +123,19 @@
       }
       const stage = { node: node.id, answers, checks, fields: { ...savedFields },
         note: M.text(saved.note), enteredAt: saved.enteredAt, finishedAt: date(saved.finishedAt) };
+      const selected = saved.confirmedTasks === undefined ? [] : saved.confirmedTasks;
+      if (!Array.isArray(selected) || selected.length > (node.waitFor?.length || 0) || new Set(selected).size !== selected.length
+        || selected.some(id => !node.waitFor.includes(id) || !launched.has(id) || confirmed.has(id))) {
+        throw new Error('В истории есть недопустимое подтверждение задачи.');
+      }
+      if (selected.length) stage.confirmedTasks = [...selected];
+      for (const id of selected) confirmed.add(id);
       if (index < raw.length - 1) {
         if (!stage.finishedAt || completion(node, stage) || node.type === 'end') throw new Error('В истории есть незавершённый этап.');
+        if (node.type === 'wait' && !M.waitsSatisfied(node, confirmed)) {
+          throw new Error('В истории есть переход без подтверждения нужных задач.');
+        }
+        for (const edge of M.launches(node)) launched.add(edge.target);
         expected = M.transition(node, answers).target;
       } else if (node.type !== 'end' || fieldIssue(node, stage.fields)) {
         stage.finishedAt = '';
@@ -137,30 +149,14 @@
     if (!date(raw.startedAt)) throw new Error('Повреждена история прохождения.');
     const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
     const stages = restoreRoute(raw.stages, nodes, playbook.start);
-    const launched = taskStarts(playbook, stages);
-    const savedTasks = raw.tasks ?? [];
-    if (!Array.isArray(savedTasks) || savedTasks.length !== launched.size
-      || new Set(savedTasks.map(task => task?.root)).size !== launched.size
-      || savedTasks.some(task => !launched.has(task?.root))) {
-      throw new Error('Список параллельных задач не соответствует основному маршруту.');
-    }
-    if (savedTasks.reduce((count, task) => count + (task.stages?.length || 0), stages.length) > maxStages) {
-      throw new Error('Суммарная история потоков превышает предел в 1000 посещений.');
-    }
-    const tasks = savedTasks.map(task => ({ root: task.root, stages: restoreRoute(task.stages, nodes, task.root) }));
-    const completed = completedTasks({ tasks });
-    if (stages.some(step => step.finishedAt && nodes.get(step.node).type === 'wait' && !M.waitsSatisfied(nodes.get(step.node), completed))) {
-      throw new Error('В истории основной поток продолжен без завершения необходимых параллельных задач.');
-    }
     return { format, fingerprint, incident: M.text(raw.incident, 300), analyst: M.text(raw.analyst, 300),
-      severity: typeof raw.severity === 'string' && Object.hasOwn(M.severity, raw.severity) ? raw.severity : '', startedAt: raw.startedAt, stages,
-      ...(tasks.length ? { tasks } : {}) };
+      severity: typeof raw.severity === 'string' && Object.hasOwn(M.severity, raw.severity) ? raw.severity : '', startedAt: raw.startedAt, stages };
   }
 
   function report(session, playbook, attackVersion) {
     const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
     const roles = M.rolesFor(playbook);
-    const stepsFor = stages => stages.map(step => {
+    const steps = session.stages.map(step => {
       const node = nodes.get(step.node);
       return {
         id: node.id, title: node.title, role: roles[node.role], waypoint: node.waypoint,
@@ -168,23 +164,23 @@
         answers: node.items.filter(item => step.answers.includes(item.id)).map(item => item.label),
         checklist: node.type === 'checklist' ? node.items.map(item => ({ label: item.label, checked: step.checks.includes(item.id) })) : [],
         ...(node.fields.length ? { fields: node.fields.map(field => ({ id: field.id, label: field.label, type: field.type, value: fieldValue(step.fields, field.id) })) } : {}),
+        ...(step.confirmedTasks?.length ? { confirmedTasks: step.confirmedTasks.map(id => ({ id, title: nodes.get(id).title })) } : {}),
         note: step.note, attack: node.attack
       };
     });
-    const outcomeFor = stages => {
-      const step = stages.at(-1);
-      const last = nodes.get(step.node);
-      return last.type === 'end' ? { title: last.title, disposition: M.disposition[last.outcome], severity: M.severity[last.severity], recorded: Boolean(step.finishedAt) } : null;
-    };
-    const tasks = (session.tasks || []).map(task => ({
-      root: task.root, title: nodes.get(task.root).title, completed: taskDone(task), outcome: outcomeFor(task.stages), steps: stepsFor(task.stages)
+    const current = session.stages.at(-1);
+    const last = nodes.get(current.node);
+    const outcome = last.type === 'end' ? { title: last.title, disposition: M.disposition[last.outcome], severity: M.severity[last.severity], recorded: Boolean(current.finishedAt) } : null;
+    const { launched, confirmed } = taskStatus(playbook, session.stages);
+    const tasks = [...launched].map(id => ({
+      id, title: nodes.get(id).title, role: roles[nodes.get(id).role], completed: confirmed.has(id)
     }));
     return { format: 'playnarium-report@1', playbook: playbook.title, fingerprint: session.fingerprint, incident: session.incident,
       analyst: session.analyst, severity: M.severity[session.severity] || '', startedAt: session.startedAt, exportedAt: now(),
-      attackVersion, attack: playbook.attack, outcome: outcomeFor(session.stages), steps: stepsFor(session.stages), ...(tasks.length ? { tasks } : {}) };
+      attackVersion, attack: playbook.attack, outcome, steps, ...(tasks.length ? { tasks } : {}) };
   }
 
-  const api = { start, fieldValue, fieldIssue, completion, advance, back, restore, report, route, taskStarts, taskDone, completedTasks };
+  const api = { start, fieldValue, fieldIssue, completion, advance, back, restore, report, taskStatus, confirmTask };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.Session = api;
 }());

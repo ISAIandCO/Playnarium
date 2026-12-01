@@ -712,7 +712,7 @@ test('пять отдельных условий с общей целью про
   assert.equal(await editor.getByRole('button', { name: 'Переходы', exact: true }).getAttribute('aria-pressed'), 'true');
 });
 
-test('параллельные задачи редактируются, ожидаются и восстанавливаются без сети', { timeout: 45000 }, async t => {
+test('внешние задачи подтверждаются в блоке ожидания и восстанавливаются без сети', { timeout: 45000 }, async t => {
   const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
   t.after(() => browser.close());
   const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1520, height: 900 } });
@@ -743,6 +743,7 @@ test('параллельные задачи редактируются, ожид
   await transitions.click();
   await editor.getByRole('button', { name: 'Добавить параллельную задачу', exact: true }).click();
   const networkTask = 'Сетевая мера';
+  assert.equal(await editor.getByLabel('Тип блока', { exact: true }).inputValue(), 'task');
   await editor.getByLabel('Название блока').fill(networkTask);
   await editor.getByLabel('Инструкция', { exact: true }).fill('Приложите подтверждение работ.');
   await editor.getByLabel('Исполнитель', { exact: true }).selectOption('network');
@@ -760,31 +761,28 @@ test('параллельные задачи редактируются, ожид
   await downloaded(editor, 'Экспорт HTML', html);
   const run = await context.newPage();
   await run.goto(pathToFileURL(html).href);
-  const flows = run.getByRole('navigation', { name: 'Потоки плейбука' });
-  const openFlow = name => flows.getByRole('button', { name, exact: true }).click();
   const heading = name => run.getByRole('heading', { name, exact: true }).waitFor();
   const advance = run.getByRole('button', { name: 'Продолжить', exact: true });
-  const finish = run.getByRole('button', { name: 'Завершить задачу', exact: true });
   const details = run.getByText('Состояние и отчёт', { exact: true });
-  const gate = run.getByRole('region', { name: 'Условие продолжения', exact: true });
-  const note = run.getByLabel('Наблюдения и комментарии');
+  const gate = run.getByRole('group', { name: 'Подтверждение выполнения задач', exact: true });
+  const logConfirmation = gate.getByRole('checkbox', { name: logs.title, exact: true });
+  const networkConfirmation = gate.getByRole('checkbox', { name: networkTask, exact: true });
   await heading(start.title);
   await advance.click();
   await heading(review.title);
-  assert.equal(await flows.getByText('В работе', { exact: true }).count(), 2);
+  assert.equal(await run.getByRole('button', { name: logs.title, exact: true }).count(), 0);
+  assert.equal(await gate.count(), 0);
   await advance.click();
   await heading(wait.title);
   assert.equal(await advance.isDisabled(), true);
-  await openFlow(logs.title);
-  await heading(logs.title);
-  await note.fill('Журнал сохранили в тикете.');
-  await advance.click();
-  await heading(logEnd.title);
-  await finish.click();
-  await openFlow('Основной поток');
-  await heading(wait.title);
+  await run.getByRole('tab', { name: 'Схема' }).click();
+  await run.getByRole('button', { name: logs.title + ' · Ожидает подтверждения', exact: true }).waitFor();
+  await run.getByRole('tab', { name: 'Прохождение' }).click();
+  await logConfirmation.check();
+  await run.getByRole('tab', { name: 'Схема' }).click();
+  await run.getByRole('button', { name: logs.title + ' · Выполнение подтверждено', exact: true }).waitFor();
+  await run.getByRole('tab', { name: 'Прохождение' }).click();
   assert.equal(await advance.isDisabled(), true);
-  assert.equal(await gate.getByText('Завершена', { exact: true }).count(), 1);
   await details.click();
   const state = path.join(dir, 'state.json');
   await downloaded(run, 'Сохранить состояние', state);
@@ -793,13 +791,15 @@ test('параллельные задачи редактируются, ожид
   await details.click();
   await chooseFile(run, 'Загрузить состояние', state);
   await heading(wait.title);
-  assert.equal(await gate.getByText('Завершена', { exact: true }).count(), 1);
+  assert.equal(await logConfirmation.isChecked(), true);
+  assert.equal(await networkConfirmation.isChecked(), false);
   assert.equal(await advance.isDisabled(), true);
-  await openFlow(networkTask);
-  await note.fill('Работы подтверждены.');
-  await finish.click();
-  await openFlow('Основной поток');
-  await heading(wait.title);
+  await networkConfirmation.check();
+  assert.equal(await advance.isEnabled(), true);
+  await logConfirmation.uncheck();
+  assert.equal(await advance.isDisabled(), true);
+  await logConfirmation.check();
+  await run.getByLabel('Наблюдения и комментарии').fill('Работы подтверждены в тикете.');
   await advance.click();
   await heading(end.title);
   await run.getByRole('button', { name: 'Зафиксировать итог', exact: true }).click();
@@ -808,13 +808,15 @@ test('параллельные задачи редактируются, ожид
   await downloaded(run, 'Отчёт JSON', report);
   const result = JSON.parse(await fs.readFile(report, 'utf8'));
   assert.equal(result.outcome.recorded, true);
-  assert.deepEqual(result.tasks.map(task => [task.title, task.completed, task.steps[0].note]), [
-    [logs.title, true, 'Журнал сохранили в тикете.'], [networkTask, true, 'Работы подтверждены.']
+  assert.deepEqual(result.tasks.map(task => [task.title, task.completed]), [
+    [logs.title, true], [networkTask, true]
   ]);
-  assert.equal(result.tasks[1].steps[0].role, 'Сетевые инженеры');
+  assert.equal(result.tasks[1].role, 'Сетевые инженеры');
+  assert.deepEqual(result.steps[2].confirmedTasks.map(task => task.title), [networkTask, logs.title]);
+  assert.equal(result.steps[2].note, 'Работы подтверждены в тикете.');
   const txt = path.join(dir, 'report.txt');
   await downloaded(run, 'Отчёт TXT', txt);
-  assert.match(await fs.readFile(txt, 'utf8'), /Параллельная задача: Сетевая мера/);
+  assert.match(await fs.readFile(txt, 'utf8'), /Подтверждено выполнение: Сетевая мера/);
 
   const reopened = await context.newPage();
   await reopened.goto(editorUrl);

@@ -26,7 +26,7 @@
       if (seen.has(key)) return result('error', 'Обнаружен цикл без нового ответа.');
       seen.add(key);
       if (node.type === 'wait' && !M.waitsSatisfied(node, tasks)) {
-        return result('error', 'Маршрут ожидает параллельную задачу, которая не запущена.');
+        return result('error', 'Маршрут ожидает подтверждения задачи, которую ещё не запросили.');
       }
 
       let selected = [];

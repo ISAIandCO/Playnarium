@@ -1,7 +1,7 @@
 (function () {
   'use strict';
   const { el, button } = UI;
-  const kindClass = { action: 'blue', checklist: 'teal', single: 'purple', multiple: 'purple', wait: 'teal', end: 'amber' };
+  const kindClass = { action: 'blue', checklist: 'teal', single: 'purple', multiple: 'purple', wait: 'teal', task: 'purple', end: 'amber' };
   const captionContext = document.createElement('canvas').getContext('2d');
   const captionCache = new Map();
   const lineHeight = 16;
@@ -15,8 +15,8 @@
   }
 
   function edgeCondition(node, edge) {
-    if (Model.isParallel(edge)) return 'Запуск задачи';
-    if (edge.kind === 'dependency') return 'Завершение задачи';
+    if (Model.isParallel(edge)) return 'Запрос внешней задачи';
+    if (edge.kind === 'dependency') return 'Подтверждение выполнения';
     if (!Model.isQuestion(node)) return '';
     if (edge.fallback) return 'Иначе';
     return node.items.filter(item => edge.when?.includes(item.id)).map(item => item.label).join(' + ');

@@ -3,7 +3,8 @@
   const Attack = typeof module !== 'undefined' ? require('./attack.js') : globalThis.Attack;
   const format = 'playnarium@1';
   const blockFormat = 'playnarium-block@1';
-  const kinds = { action: 'Действие', checklist: 'Чек-лист', single: 'Один ответ', multiple: 'Несколько ответов', wait: 'Ожидание задач', end: 'Итог' };
+  const kinds = { action: 'Действие', checklist: 'Чек-лист', single: 'Один ответ', multiple: 'Несколько ответов',
+    wait: 'Ожидание задач', task: 'Внешняя задача', end: 'Итог' };
   const waitModes = { all: 'Все выбранные задачи', any: 'Хотя бы одна задача' };
   const roles = {
     l1: 'SOC L1', l2: 'SOC L2', l3: 'SOC L3', ir: 'Группа реагирования', approval: 'Требуется согласование',
@@ -236,7 +237,7 @@
       if (!nodes.has(root)) continue;
       for (const id of walk([root], forward)) {
         if (owners.has(id) && owners.get(id) !== root) {
-          issue('Потоки используют общий блок. Завершите параллельную задачу отдельным итогом.', id, 'error', 'edges');
+          issue('Основной маршрут и внешние задачи не должны использовать общий блок.', id, 'error', 'edges');
         } else owners.set(id, root);
       }
     }
@@ -310,7 +311,7 @@
           add('У поля «' + item.label + '» должны быть непустые, неповторяющиеся варианты.');
         }
       }
-      if (!node.instructions.trim()) add('Добавьте инструкции или опишите результат.', 'warning');
+      if (node.type !== 'task' && !node.instructions.trim()) add('Добавьте инструкции или опишите результат.', 'warning');
       checkAttack(node.attack, node.id);
       for (const material of node.materials) {
         if (!material.value.trim()) add('Заполните содержимое материала «' + (material.title || materials[material.type]) + '».');
@@ -325,7 +326,8 @@
       }
       const addTransition = (message, level) => issue(message, node.id, level, 'edges');
       if (node.type === 'end' && node.edges.length) addTransition('У итогового блока не должно быть переходов.');
-      if (!isQuestion(node) && node.type !== 'end' && routeEdges(node).length !== 1) addTransition('У этого блока должен быть ровно один переход.');
+      if (node.type === 'task' && node.edges.length) addTransition('Внешняя задача не имеет исходящих переходов. Выберите её в блоке ожидания.');
+      if (!isQuestion(node) && !['end', 'task'].includes(node.type) && routeEdges(node).length !== 1) addTransition('У этого блока должен быть ровно один переход.');
       if (isQuestion(node)) validateQuestion(node, choices, addTransition);
       const taskTargets = new Set();
       for (const edge of node.edges) {
@@ -364,7 +366,10 @@
 
     for (const node of p.nodes) {
       if (!reachable.has(node.id)) issue('Блок недостижим из начального этапа.', node.id);
-      if (!canFinish.has(node.id)) issue('Из блока нет пути к итоговому результату.', node.id);
+      if (node.type === 'task' && (!roots.has(node.id) || main.has(node.id))) {
+        issue('Свяжите внешнюю задачу с этапом через «Запрос внешней задачи».', node.id, 'error', 'edges');
+      }
+      if (node.type !== 'task' && !canFinish.has(node.id)) issue('Из блока нет пути к итоговому результату.', node.id);
       if (cycleNodes.has(node.id)) issue('Обнаружен цикл без разрешённого обратного перехода.', node.id);
       for (const edge of routeEdges(node)) {
         if (edge.loopReason.trim() && nodes.has(edge.target) && !walk([edge.target], id => forward(id)).has(node.id)) {
