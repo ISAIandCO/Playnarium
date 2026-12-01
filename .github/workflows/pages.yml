@@ -10,10 +10,13 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
     runs-on: ubuntu-24.04
+    env:
+      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
     concurrency:
       group: github-pages
       cancel-in-progress: false
@@ -34,7 +37,24 @@ jobs:
           mv release/Playnarium.html site/index.html
       - uses: actions/upload-pages-artifact@v4
         with:
+          name: ${{ env.PAGES_ARTIFACT }}
           path: site
+      - name: Wait for the Pages artifact to be indexed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          for attempt in {1..10}; do
+            if gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+                -f "name=$PAGES_ARTIFACT" --jq '.artifacts | any(.expired == false)' | grep -qx true; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::The Pages artifact did not become available in the Actions API."
+          exit 1
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
