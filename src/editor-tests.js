@@ -12,7 +12,7 @@
 
     function list() {
       replace(box,
-        el('p', { class: 'muted' }, 'Тест проверяет маршрут по заданным ответам и сравнивает итог с ожидаемым. Действия и чек-листы проходят автоматически.'),
+        el('p', { class: 'muted' }, 'Тест проверяет основной маршрут и его итог по заданным ответам. Параллельные задачи считаются выполненными после запуска. Для проверки их прохождения используйте предпросмотр.'),
         el('div', { class: 'toolbar' },
           button('Новый тест', () => edit(), { class: 'primary', disabled: tests.length >= Model.maxTests || !outcomes.length }),
           button('Запустить все тесты', () => { results = TestCases.suite(playbook); list(); }, { disabled: !tests.length })),

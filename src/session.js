@@ -44,34 +44,62 @@
     return '';
   }
 
-  function advance(session, playbook) {
-    const current = session.stages.at(-1);
+  const taskDone = task => Boolean(task.stages.at(-1).finishedAt);
+  const completedTasks = session => new Set((session.tasks || []).filter(taskDone).map(task => task.root));
+  const route = (session, root) => root ? session.tasks?.find(task => task.root === root)?.stages : session.stages;
+
+  function taskStarts(playbook, stages) {
+    const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
+    return new Set(stages.filter(step => step.finishedAt).flatMap(step => M.launches(nodes.get(step.node)).map(edge => edge.target)));
+  }
+
+  function syncTasks(session, playbook) {
+    const active = taskStarts(playbook, session.stages);
+    if (!active.size) {
+      delete session.tasks;
+      return;
+    }
+    const previous = new Map((session.tasks || []).map(task => [task.root, task]));
+    session.tasks = [...active].map(root => previous.get(root) || { root, stages: [stage(root)] });
+  }
+
+  function advance(session, playbook, root = '') {
+    const stages = route(session, root);
+    if (!stages) throw new Error('Параллельная задача ещё не запущена.');
+    const current = stages.at(-1);
     const node = playbook.nodes.find(item => item.id === current.node);
     const error = completion(node, current);
     if (error) throw new Error(error);
+    if (node.type === 'wait' && !M.waitsSatisfied(node, completedTasks(session))) {
+      throw new Error('Дождитесь завершения нужных параллельных задач.');
+    }
     if (node.type === 'end') {
       current.finishedAt ||= now();
       return;
     }
-    if (session.stages.length >= maxStages) throw new Error('Достигнут предел в 1000 посещений. Сохраните результаты для передачи в SOC.');
+    const tasks = session.tasks || [];
+    const launches = new Set(M.launches(node).map(edge => edge.target));
+    const newTasks = [...launches].filter(id => !tasks.some(task => task.root === id)).length;
+    const visits = tasks.reduce((count, task) => count + task.stages.length, session.stages.length);
+    if (visits + 1 + newTasks > maxStages) throw new Error('Достигнут предел в 1000 посещений. Сохраните результаты для передачи в SOC.');
     current.finishedAt = now();
-    session.stages.push(stage(M.transition(node, current.answers).target));
+    stages.push(stage(M.transition(node, current.answers).target));
+    if (!root && M.launches(node).length) syncTasks(session, playbook);
   }
 
-  function back(session, index) {
-    if (!Number.isInteger(index) || index < 0 || index >= session.stages.length - 1) return;
-    session.stages.splice(index + 1);
-    session.stages.at(-1).finishedAt = '';
+  function back(session, index, playbook, root = '') {
+    const stages = route(session, root);
+    if (!stages || (root && stages.at(-1).finishedAt) || !Number.isInteger(index) || index < 0 || index >= stages.length - 1) return;
+    stages.splice(index + 1);
+    stages.at(-1).finishedAt = '';
+    if (!root && session.tasks) syncTasks(session, playbook);
   }
 
-  function restore(raw, playbook, fingerprint) {
-    if (raw?.format !== format || raw.fingerprint !== fingerprint) throw new Error('Файл состояния относится к другой редакции плейбука.');
-    if (!Array.isArray(raw.stages) || !raw.stages.length || raw.stages.length > maxStages || !date(raw.startedAt)) {
+  function restoreRoute(raw, nodes, expected) {
+    if (!Array.isArray(raw) || !raw.length || raw.length > maxStages) {
       throw new Error('Повреждена история прохождения.');
     }
-    const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
-    let expected = playbook.start;
-    const stages = raw.stages.map((saved, index) => {
+    return raw.map((saved, index) => {
       const node = nodes.get(expected);
       if (!node || saved?.node !== expected || !date(saved.enteredAt)) throw new Error('История переходов не соответствует сценарию.');
       const known = new Set(node.items.map(item => item.id));
@@ -94,7 +122,7 @@
       }
       const stage = { node: node.id, answers, checks, fields: { ...savedFields },
         note: M.text(saved.note), enteredAt: saved.enteredAt, finishedAt: date(saved.finishedAt) };
-      if (index < raw.stages.length - 1) {
+      if (index < raw.length - 1) {
         if (!stage.finishedAt || completion(node, stage) || node.type === 'end') throw new Error('В истории есть незавершённый этап.');
         expected = M.transition(node, answers).target;
       } else if (node.type !== 'end' || fieldIssue(node, stage.fields)) {
@@ -102,14 +130,37 @@
       }
       return stage;
     });
+  }
+
+  function restore(raw, playbook, fingerprint) {
+    if (raw?.format !== format || raw.fingerprint !== fingerprint) throw new Error('Файл состояния относится к другой редакции плейбука.');
+    if (!date(raw.startedAt)) throw new Error('Повреждена история прохождения.');
+    const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
+    const stages = restoreRoute(raw.stages, nodes, playbook.start);
+    const launched = taskStarts(playbook, stages);
+    const savedTasks = raw.tasks ?? [];
+    if (!Array.isArray(savedTasks) || savedTasks.length !== launched.size
+      || new Set(savedTasks.map(task => task?.root)).size !== launched.size
+      || savedTasks.some(task => !launched.has(task?.root))) {
+      throw new Error('Список параллельных задач не соответствует основному маршруту.');
+    }
+    if (savedTasks.reduce((count, task) => count + (task.stages?.length || 0), stages.length) > maxStages) {
+      throw new Error('Суммарная история потоков превышает предел в 1000 посещений.');
+    }
+    const tasks = savedTasks.map(task => ({ root: task.root, stages: restoreRoute(task.stages, nodes, task.root) }));
+    const completed = completedTasks({ tasks });
+    if (stages.some(step => step.finishedAt && nodes.get(step.node).type === 'wait' && !M.waitsSatisfied(nodes.get(step.node), completed))) {
+      throw new Error('В истории основной поток продолжен без завершения необходимых параллельных задач.');
+    }
     return { format, fingerprint, incident: M.text(raw.incident, 300), analyst: M.text(raw.analyst, 300),
-      severity: typeof raw.severity === 'string' && Object.hasOwn(M.severity, raw.severity) ? raw.severity : '', startedAt: raw.startedAt, stages };
+      severity: typeof raw.severity === 'string' && Object.hasOwn(M.severity, raw.severity) ? raw.severity : '', startedAt: raw.startedAt, stages,
+      ...(tasks.length ? { tasks } : {}) };
   }
 
   function report(session, playbook, attackVersion) {
     const nodes = new Map(playbook.nodes.map(node => [node.id, node]));
     const roles = M.rolesFor(playbook);
-    const steps = session.stages.map(step => {
+    const stepsFor = stages => stages.map(step => {
       const node = nodes.get(step.node);
       return {
         id: node.id, title: node.title, role: roles[node.role], waypoint: node.waypoint,
@@ -120,13 +171,20 @@
         note: step.note, attack: node.attack
       };
     });
-    const last = nodes.get(session.stages.at(-1).node);
-    const outcome = last.type === 'end' ? { title: last.title, disposition: M.disposition[last.outcome], severity: M.severity[last.severity], recorded: Boolean(session.stages.at(-1).finishedAt) } : null;
+    const outcomeFor = stages => {
+      const step = stages.at(-1);
+      const last = nodes.get(step.node);
+      return last.type === 'end' ? { title: last.title, disposition: M.disposition[last.outcome], severity: M.severity[last.severity], recorded: Boolean(step.finishedAt) } : null;
+    };
+    const tasks = (session.tasks || []).map(task => ({
+      root: task.root, title: nodes.get(task.root).title, completed: taskDone(task), outcome: outcomeFor(task.stages), steps: stepsFor(task.stages)
+    }));
     return { format: 'playnarium-report@1', playbook: playbook.title, fingerprint: session.fingerprint, incident: session.incident,
-      analyst: session.analyst, severity: M.severity[session.severity] || '', startedAt: session.startedAt, exportedAt: now(), attackVersion, attack: playbook.attack, outcome, steps };
+      analyst: session.analyst, severity: M.severity[session.severity] || '', startedAt: session.startedAt, exportedAt: now(),
+      attackVersion, attack: playbook.attack, outcome: outcomeFor(session.stages), steps: stepsFor(session.stages), ...(tasks.length ? { tasks } : {}) };
   }
 
-  const api = { start, fieldValue, fieldIssue, completion, advance, back, restore, report };
+  const api = { start, fieldValue, fieldIssue, completion, advance, back, restore, report, route, taskStarts, taskDone, completedTasks };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.Session = api;
 }());

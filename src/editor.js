@@ -242,14 +242,15 @@
       const source = nodeById(connectFrom);
       connectFrom = '';
       if (source && source.type !== 'end') {
-        if (Model.isQuestion(source) && source.edges.length >= Model.maxLinks) {
+        const existing = !Model.isQuestion(source) && Model.routeEdges(source)[0];
+        if (!existing && source.edges.length >= Model.maxLinks) {
           renderGraph();
           return report('Исчерпан лимит переходов.', true);
         }
-        if (!Model.isQuestion(source)) source.edges = [{ ...source.edges[0], target: id }];
+        if (existing) existing.target = id;
         else source.edges.push({ target: id, label: '', fallback: false, when: [], loopReason: '' });
         changed();
-        editEdge(source, source.edges.length - 1);
+        editEdge(source, existing ? source.edges.indexOf(existing) : source.edges.length - 1);
         return;
       }
     }
@@ -401,7 +402,7 @@
       const y = nextRow.get(column) ?? 70;
       node.x = positionOnGrid(50 + column * 278);
       node.y = positionOnGrid(y);
-      nextRow.set(column, node.y + boxes.get(node.id).height + 54);
+      nextRow.set(column, node.y + (boxes.get(node.id)?.height || 102) + 54);
     });
     changed({ redraw: true });
     camera.fit();
@@ -414,7 +415,7 @@
       : camera.worldAt(52, 64));
     const x = positionOnGrid(position.x);
     const y = positionOnGrid(position.y);
-    return from ? Model.normalizeNode({ ...from, id: Model.id(), x, y, edges: [] })
+    return from ? Model.normalizeNode({ ...from, id: Model.id(), x, y, edges: [], waitFor: [] })
       : Model.newNode(type, Model.kinds[type], x, y);
   }
 
@@ -544,16 +545,28 @@
   function addFollowing(source) {
     if (p.nodes.length >= Model.maxNodes) return report('Достигнут предел в 250 блоков.', true);
     const question = Model.isQuestion(source);
-    const existing = source.edges[0];
+    const existing = Model.routeEdges(source)[0];
     if (!question && nodeById(existing?.target)) return insertNode(source, existing, 'action');
-    if (question && source.edges.length >= Model.maxLinks) return report('Исчерпан лимит переходов.', true);
+    if (source.edges.length >= Model.maxLinks) return report('Исчерпан лимит переходов.', true);
     const card = cards.get(source.id);
     const node = createNode('action', null, { x: source.x + (card?.offsetWidth || 210) + 68, y: source.y });
     const edge = { target: node.id, label: '', when: [], fallback: false, loopReason: '' };
-    if (question) source.edges.push(edge);
-    else source.edges = [edge];
+    if (!question && existing) source.edges.splice(source.edges.indexOf(existing), 1, edge);
+    else source.edges.push(edge);
     finishNode(node);
     if (question) editEdge(source, source.edges.length - 1);
+  }
+
+  function addParallelTask(source) {
+    if (p.nodes.length >= Model.maxNodes || source.edges.length >= Model.maxLinks) return report('Исчерпан лимит блоков или переходов.', true);
+    const card = cards.get(source.id);
+    const siblings = Model.launches(source).map(edge => nodeById(edge.target)).filter(Boolean);
+    const y = Math.max(source.y + (card?.offsetHeight || 102) + 70,
+      ...siblings.map(node => node.y + (cards.get(node.id)?.offsetHeight || 102) + 36));
+    const task = createNode('end', null, { x: source.x + 278, y });
+    task.title = 'Параллельная задача';
+    source.edges.push({ kind: 'parallel', target: task.id, label: '' });
+    finishNode(task);
   }
 
   function setStart(node) {
@@ -565,7 +578,10 @@
   function deleteNode(node) {
     if (!confirm('Удалить блок «' + node.title + '» и переходы к нему?')) return;
     p.nodes = p.nodes.filter(item => item !== node);
-    p.nodes.forEach(item => { item.edges = item.edges.filter(edge => edge.target !== node.id); });
+    p.nodes.forEach(item => {
+      item.edges = item.edges.filter(edge => edge.target !== node.id);
+      if (item.type === 'wait') item.waitFor = item.waitFor.filter(id => id !== node.id);
+    });
     if (p.start === node.id) p.start = '';
     selected = p.nodes[0]?.id || '';
     branch = null;
@@ -620,6 +636,13 @@
       textField('Название блока', node.title, value => { node.title = value; changed({ redraw: true }); }, { maxlength: 180 }),
       field('Тип блока', options(Model.kinds, node.type, value => {
         node.type = value;
+        if (value === 'wait') {
+          node.waitFor = [];
+          node.waitMode = 'all';
+        } else {
+          delete node.waitFor;
+          delete node.waitMode;
+        }
         changed({ redraw: true });
         renderInspector();
       })),
@@ -669,23 +692,46 @@
   function transitions(node) {
     const question = Model.isQuestion(node);
     const targets = Object.fromEntries([['', 'Выберите блок'], ...p.nodes.map(item => [item.id, item.title || 'Без названия'])]);
+    const roots = Model.taskLaunchers(p);
+    const taskOptions = new Set([...roots.keys()].filter(id => nodeById(id)));
+    if (node.type === 'wait') node.waitFor.forEach(id => taskOptions.add(id));
     return [
-      node.type === 'end' && el('p', { class: 'muted' }, 'Итоговый блок завершает прохождение. Удалите переходы, если они остались при смене типа.'),
-      !question && node.type !== 'end' && el('p', { class: 'muted' }, 'Действие или чек-лист ведёт в один следующий блок.'),
+      node.type === 'end' && el('p', { class: 'muted' }, 'Итог завершает текущий поток. Удалите переходы, если они остались при смене типа.'),
+      node.type === 'wait' && el('section', { class: 'property-section' }, el('h3', {}, 'Условие продолжения'),
+        field('Правило ожидания', options(Model.waitModes, node.waitMode, value => { node.waitMode = value; changed(); }, { 'aria-label': 'Правило ожидания' })),
+        taskOptions.size ? el('fieldset', {}, el('legend', {}, 'Дождаться завершения задач'),
+          [...taskOptions].map(id => el('label', { class: 'choice' }, el('input', { type: 'checkbox', checked: node.waitFor.includes(id),
+            onchange: event => {
+              node.waitFor = event.target.checked ? [...node.waitFor, id] : node.waitFor.filter(item => item !== id);
+              changed({ redraw: true });
+            } }), nodeById(id)?.title || 'Без названия', !roots.has(id) && el('small', { class: 'muted' }, 'Нет связи запуска'))))
+          : el('p', { class: 'muted' }, 'Добавьте связь «Запустить параллельную задачу» на предыдущем шаге основного потока.')),
+      !question && node.type !== 'end' && el('p', { class: 'muted' }, 'У блока должен быть один последовательный переход.'),
       node.type === 'single' && el('p', { class: 'muted' }, 'Укажите ответ в условии перехода. «Иначе» обрабатывает ответы без отдельного перехода.'),
       node.type === 'multiple' && el('p', { class: 'muted' },
         'Точное сочетание имеет приоритет, затем действует «Иначе». Если ветка «Иначе» отсутствует, несколько ответов ведут в общий блок, когда у каждого из них есть отдельный переход в этот блок.'),
       listEditor('Переходы', 'Добавить переход', node.edges, () => ({ target: '', label: '', fallback: false, when: [], loopReason: '' }), (edge, refresh) => [
+        field('Тип связи', options({ route: 'Последовательный переход', parallel: 'Запустить параллельную задачу' },
+          Model.isParallel(edge) ? 'parallel' : 'route', value => {
+            if (value === 'parallel') {
+              edge.kind = value;
+              edge.when = [];
+              edge.fallback = false;
+              edge.loopReason = '';
+            } else delete edge.kind;
+            changed({ redraw: true });
+            refresh();
+          }, { 'aria-label': 'Тип связи' })),
         field('Цель перехода', options(targets, edge.target, value => { edge.target = value; changed({ redraw: true }); })),
         textField('Подпись на схеме', edge.label || '', value => { edge.label = value; changed({ redraw: true }); }, { maxlength: 180 }),
         edge === editedEdge && el('p', { class: 'muted' }, 'Перетащите маркер на схеме, чтобы сместить стрелку.'),
         edge.routeOffset && button('Сбросить положение стрелки', () => resetRoute(edge), { class: 'plain' }),
-        question && el('label', { class: 'choice' }, el('input', { type: 'checkbox', checked: edge.fallback, onchange: event => {
+        question && !Model.isParallel(edge) && el('label', { class: 'choice' }, el('input', { type: 'checkbox', checked: edge.fallback, onchange: event => {
           edge.fallback = event.target.checked;
           changed({ redraw: true });
           refresh();
         } }), 'Иначе'),
-        question && !edge.fallback && el('fieldset', {}, el('legend', {}, 'Условие перехода'), node.items.map(item =>
+        question && !Model.isParallel(edge) && !edge.fallback && el('fieldset', {}, el('legend', {}, 'Условие перехода'), node.items.map(item =>
           el('label', { class: 'choice' }, el('input', { type: node.type === 'single' ? 'radio' : 'checkbox',
             name: 'edge-' + node.edges.indexOf(edge), checked: (edge.when || []).includes(item.id), onchange: event => {
               const selected = edge.when || [];
@@ -693,11 +739,14 @@
               changed({ redraw: true });
             }
           }), item.label || 'Без подписи'))),
-        el('details', {}, el('summary', {}, 'Разрешённый повтор'), area('Когда и зачем нужно повторять этап', edge.loopReason || '', value => {
+        !Model.isParallel(edge) && el('details', {}, el('summary', {}, 'Разрешённый повтор'), area('Когда и зачем нужно повторять этап', edge.loopReason || '', value => {
           edge.loopReason = value.slice(0, 1000); changed({ redraw: true });
         }, 2))
       ], Model.maxLinks),
-      node.type !== 'end' && button('Связать на схеме', () => { connectFrom = node.id; renderGraph(); }, { class: 'dashed' })
+      node.type !== 'end' && [
+        button('Связать на схеме', () => { connectFrom = node.id; renderGraph(); }, { class: 'dashed' }),
+        button('Добавить параллельную задачу', () => addParallelTask(node), { class: 'dashed' })
+      ]
     ];
   }
 
@@ -832,8 +881,8 @@
       if (edge) return [
         ['Изменить переход', () => editEdge(node, index)],
         ...(edge.routeOffset ? [['Сбросить положение стрелки', () => resetRoute(edge)]] : []),
-        ...Object.entries(Model.kinds).filter(([type]) => type !== 'end')
-          .map(([type, name]) => ['Вставить · ' + name, () => insertNode(node, edge, type)]),
+        ...(!Model.isParallel(edge) ? Object.entries(Model.kinds).filter(([type]) => type !== 'end')
+          .map(([type, name]) => ['Вставить · ' + name, () => insertNode(node, edge, type)]) : []),
         ['Показать ветку перехода', () => showBranch(node, edge)]
       ];
       if (node) return [
@@ -842,6 +891,7 @@
         }],
         ...(node.type !== 'end' ? [
           ['Добавить следующий блок', () => addFollowing(node)],
+          ['Добавить параллельную задачу', () => addParallelTask(node)],
           ['Показать ветку от блока', () => showBranch(node)]
         ] : []),
         ...(p.start !== id ? [['Сделать начальным', () => setStart(node)]] : []),

@@ -1,7 +1,7 @@
 (function () {
   'use strict';
   const { el, button } = UI;
-  const kindClass = { action: 'blue', checklist: 'teal', single: 'purple', multiple: 'purple', end: 'amber' };
+  const kindClass = { action: 'blue', checklist: 'teal', single: 'purple', multiple: 'purple', wait: 'teal', end: 'amber' };
   const captionContext = document.createElement('canvas').getContext('2d');
   const captionCache = new Map();
   const lineHeight = 16;
@@ -15,6 +15,8 @@
   }
 
   function edgeCondition(node, edge) {
+    if (Model.isParallel(edge)) return 'Запуск задачи';
+    if (edge.kind === 'dependency') return 'Завершение задачи';
     if (!Model.isQuestion(node)) return '';
     if (edge.fallback) return 'Иначе';
     return node.items.filter(item => edge.when?.includes(item.id)).map(item => item.label).join(' + ');
@@ -225,7 +227,7 @@
 
   function draw(layer, nodes, boxes, stateFor, colors, controls) {
     const defs = svg('defs');
-    for (const [name, fill] of Object.entries(colors)) {
+    for (const [name, fill] of Object.entries({ ...colors, task: 'var(--flow-accent)' })) {
       const marker = svg('marker', { id: 'arrow-' + name, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
       marker.append(svg('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill }));
       defs.append(marker);
@@ -245,16 +247,28 @@
       rulerRow.textContent = value;
       return rulerRow.getComputedTextLength() || fallbackTextWidth(value);
     }
+    const dependencies = new Map();
+    for (const node of nodes) {
+      for (const task of node.waitFor || []) {
+        if (!dependencies.has(task)) dependencies.set(task, []);
+        dependencies.get(task).push({ target: node.id, kind: 'dependency' });
+      }
+    }
     const routes = GraphRoutes.layout(nodes, boxes, edgeLabel,
-      (caption, maxWidth) => captionSize(caption, maxWidth, textWidth), controls?.visible || (() => true));
+      (caption, maxWidth) => captionSize(caption, maxWidth, textWidth), controls?.visible || (() => true),
+      node => [...node.edges, ...(dependencies.get(node.id) || [])]);
 
     for (const route of routes) {
       const { node, edge, index, path, caption, parallel } = route;
-      const state = stateFor(node, edge, index) || 'idle';
-      const line = svg('path', { d: path, class: 'wire ' + state, 'aria-hidden': 'true', 'marker-end': 'url(#arrow-' + state + ')' });
-      if (edge.loopReason) line.setAttribute('stroke-dasharray', '6 5');
+      const dependency = edge.kind === 'dependency';
+      const task = dependency || Model.isParallel(edge);
+      const state = dependency ? 'idle' : stateFor(node, edge, index) || 'idle';
+      const color = task && state === 'idle' ? 'task' : state;
+      const line = svg('path', { d: path, class: 'wire ' + color + (task ? ' task-link ' + edge.kind : ''),
+        'aria-hidden': 'true', 'marker-end': 'url(#arrow-' + color + ')' });
+      if (task || edge.loopReason) line.setAttribute('stroke-dasharray', dependency ? '3 5' : '7 5');
       lines.push(line);
-      if (controls?.select) {
+      if (!dependency && controls?.select) {
         const title = 'Переход из «' + (node.title || 'Без названия') + '» в «' + controls.title(edge.target) + '»'
           + (caption ? ' · ' + caption : '');
         const hit = svg('path', { d: path, class: 'wire-hit' + (parallel ? ' parallel' : ''), tabindex: '0', role: 'button',
@@ -269,7 +283,7 @@
         });
         hits.push(hit);
       }
-      if (route.label) labels.push(labelFor(route, state, controls));
+      if (route.label) labels.push(labelFor(route, color, dependency ? null : controls));
       if (controls?.adjust && state === 'editing') {
         const { x, y } = route.anchor;
         const handleY = route.label ? route.label.y + route.label.height + 11 : y;

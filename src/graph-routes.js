@@ -78,12 +78,12 @@
       + ' C ' + x + ' ' + (y + 22 * turn) + ' ' + approach + ' ' + coord(to);
   }
 
-  function layout(nodes, boxes, captionFor, captionSize, permits) {
+  function layout(nodes, boxes, captionFor, captionSize, permits, linksFor = node => node.edges) {
     const groups = new Map();
     const result = [];
     for (const node of nodes) {
       const source = boxes.get(node.id);
-      node.edges.forEach((edge, index) => {
+      linksFor(node).forEach((edge, index) => {
         const target = boxes.get(edge.target);
         if (!target || !permits(node, edge)) return;
         const key = node.id + ':' + edge.target;

@@ -3,7 +3,8 @@
   const Attack = typeof module !== 'undefined' ? require('./attack.js') : globalThis.Attack;
   const format = 'playnarium@1';
   const blockFormat = 'playnarium-block@1';
-  const kinds = { action: 'Действие', checklist: 'Чек-лист', single: 'Один ответ', multiple: 'Несколько ответов', end: 'Итог' };
+  const kinds = { action: 'Действие', checklist: 'Чек-лист', single: 'Один ответ', multiple: 'Несколько ответов', wait: 'Ожидание задач', end: 'Итог' };
+  const waitModes = { all: 'Все выбранные задачи', any: 'Хотя бы одна задача' };
   const roles = {
     l1: 'SOC L1', l2: 'SOC L2', l3: 'SOC L3', ir: 'Группа реагирования', approval: 'Требуется согласование',
     admin: 'Системные администраторы', network: 'Сетевые инженеры', helpdesk: 'Техподдержка L1',
@@ -39,6 +40,7 @@
     return {
       target: token(edge?.target), label: text(edge?.label, 180), fallback: edge?.fallback === true,
       when: list(edge?.when).map(token), loopReason: text(edge?.loopReason, 1000),
+      ...(edge?.kind === 'parallel' ? { kind: 'parallel' } : {}),
       ...(offset ? { routeOffset: offset } : {})
     };
   }
@@ -87,6 +89,8 @@
       items: list(node.items).map(item => ({ id: token(item?.id), label: text(item?.label, 500), required: item?.required === true })),
       materials: list(node.materials).map(normalizeMaterial),
       edges: list(node.edges, maxLinks).map(normalizeEdge),
+      ...(node.type === 'wait' ? { waitFor: [...new Set(list(node.waitFor, maxNodes).map(token).filter(Boolean))],
+        waitMode: choose(waitModes, node.waitMode, 'all') } : {}),
       fields: list(node.fields, maxFields).map(item => ({
         id: token(item?.id), label: text(item?.label, 180), type: choose(fieldTypes, item?.type, 'text'),
         required: item?.required === true, choices: list(item?.choices).map(value => text(value, 180))
@@ -126,31 +130,38 @@
 
   const key = items => [...items].sort().join(',');
   const isQuestion = node => node.type === 'single' || node.type === 'multiple';
+  const isParallel = edge => edge.kind === 'parallel';
+  const routeEdges = node => node.edges.filter(edge => !isParallel(edge));
+  const launches = node => node.edges.filter(isParallel);
+  const waitsSatisfied = (node, finished) => node.waitFor.length > 0 &&
+    (node.waitMode === 'any' ? node.waitFor.some(id => finished.has(id)) : node.waitFor.every(id => finished.has(id)));
   function shareTarget(edges) {
     const target = edges[0]?.target;
     return Boolean(target && edges.every(edge => edge?.target === target));
   }
 
   function matchingTransitions(node, answers) {
-    if (!isQuestion(node)) return node.edges.slice(0, 1);
+    const edges = routeEdges(node);
+    if (!isQuestion(node)) return edges.slice(0, 1);
     if (!answers.length) return [];
     const signature = key(answers);
-    const exact = node.edges.find(edge => !edge.fallback && key(edge.when) === signature)
-      || node.edges.find(edge => edge.fallback);
+    const exact = edges.find(edge => !edge.fallback && key(edge.when) === signature)
+      || edges.find(edge => edge.fallback);
     if (exact) return [exact];
     if (node.type !== 'multiple' || answers.length < 2) return [];
 
-    const singles = answers.map(answer => node.edges.find(edge => !edge.fallback && edge.when.length === 1 && edge.when[0] === answer));
+    const singles = answers.map(answer => edges.find(edge => !edge.fallback && edge.when.length === 1 && edge.when[0] === answer));
     return shareTarget(singles) ? singles : [];
   }
 
   const transition = (node, answers) => matchingTransitions(node, answers)[0];
 
   function validateQuestion(node, choices, add) {
-    const fallback = node.edges.filter(edge => edge.fallback);
+    const edges = routeEdges(node);
+    const fallback = edges.filter(edge => edge.fallback);
     if (fallback.length > 1) add('Допускается только один переход «Иначе».');
     const rules = new Map();
-    for (const edge of node.edges) {
+    for (const edge of edges) {
       if (edge.fallback) continue;
       if (!edge.when.length || edge.when.some(item => !item || !choices.has(item)) || new Set(edge.when).size !== edge.when.length
         || (node.type === 'single' && edge.when.length !== 1)) {
@@ -203,6 +214,55 @@
       pending.push(...neighbors(item));
     }
     return visited;
+  }
+
+  function taskLaunchers(playbook) {
+    const roots = new Map();
+    for (const node of playbook.nodes) {
+      for (const edge of launches(node)) {
+        if (!roots.has(edge.target)) roots.set(edge.target, new Set());
+        roots.get(edge.target).add(node.id);
+      }
+    }
+    return roots;
+  }
+
+  function validateParallel(p, nodes, forward, reverse, main, roots, issue) {
+    const owners = new Map([...main].map(id => [id, '']));
+    for (const [root, sources] of roots) {
+      for (const source of sources) {
+        if (!main.has(source)) issue('Параллельную задачу запускают из основного потока.', source, 'error', 'edges');
+      }
+      if (!nodes.has(root)) continue;
+      for (const id of walk([root], forward)) {
+        if (owners.has(id) && owners.get(id) !== root) {
+          issue('Потоки используют общий блок. Завершите параллельную задачу отдельным итогом.', id, 'error', 'edges');
+        } else owners.set(id, root);
+      }
+    }
+    for (const node of p.nodes.filter(item => item.type === 'wait')) {
+      const add = message => issue(message, node.id, 'error', 'edges');
+      if (!main.has(node.id)) add('Блок ожидания задач должен находиться в основном потоке.');
+      if (!node.waitFor.length) add('Выберите задачи, завершения которых нужно дождаться.');
+      const before = walk([p.start], id => id === node.id ? [] : forward(id));
+      const arrives = walk([node.id], id => reverse.get(id));
+      const groups = node.waitFor.map(id => {
+        const candidates = [...(roots.get(id) || [])].filter(source => source !== node.id && before.has(source) && arrives.has(source));
+        if (!nodes.has(id) || !candidates.length) {
+          add('До этого блока невозможно запустить задачу «' + (nodes.get(id)?.title || 'удалённый блок') + '».');
+        }
+        return candidates;
+      });
+      const required = node.waitMode === 'any' ? [groups.flat()] : groups;
+      for (const triggers of required) {
+        if (!triggers.length) continue;
+        const blocked = new Set(triggers);
+        if (walk([p.start], id => blocked.has(id) ? [] : forward(id)).has(node.id)) {
+          add('Есть маршрут к блоку ожидания без запуска нужной задачи. Проверьте условия и переходы.');
+          break;
+        }
+      }
+    }
   }
 
   function validate(input, catalog) {
@@ -265,17 +325,25 @@
       }
       const addTransition = (message, level) => issue(message, node.id, level, 'edges');
       if (node.type === 'end' && node.edges.length) addTransition('У итогового блока не должно быть переходов.');
-      if (!isQuestion(node) && node.type !== 'end' && node.edges.length !== 1) addTransition('У этого блока должен быть ровно один переход.');
+      if (!isQuestion(node) && node.type !== 'end' && routeEdges(node).length !== 1) addTransition('У этого блока должен быть ровно один переход.');
       if (isQuestion(node)) validateQuestion(node, choices, addTransition);
+      const taskTargets = new Set();
       for (const edge of node.edges) {
         if (!nodes.has(edge.target)) addTransition('Не указана цель перехода или целевой блок удалён.');
-        else reverse.get(edge.target).push(node.id);
+        else if (!isParallel(edge)) reverse.get(edge.target).push(node.id);
+        if (isParallel(edge)) {
+          if (taskTargets.has(edge.target)) addTransition('Эта параллельная задача уже запускается из блока.');
+          taskTargets.add(edge.target);
+        }
       }
     }
 
-    const forward = (id, skipAllowed = false) => (nodes.get(id)?.edges || [])
+    const forward = (id, skipAllowed = false) => (nodes.has(id) ? routeEdges(nodes.get(id)) : [])
       .filter(edge => nodes.has(edge.target) && (!skipAllowed || !edge.loopReason.trim())).map(edge => edge.target);
-    const reachable = walk(nodes.has(p.start) ? [p.start] : [], id => forward(id));
+    const main = walk(nodes.has(p.start) ? [p.start] : [], id => forward(id));
+    const roots = taskLaunchers(p);
+    const reachable = walk(main, id => [...forward(id), ...launches(nodes.get(id)).map(edge => edge.target).filter(target => nodes.has(target))]);
+    validateParallel(p, nodes, forward, reverse, main, roots, issue);
     const canFinish = walk(p.nodes.filter(node => node.type === 'end').map(node => node.id), id => reverse.get(id));
     const cycleNodes = new Set();
     const colors = new Map();
@@ -298,7 +366,7 @@
       if (!reachable.has(node.id)) issue('Блок недостижим из начального этапа.', node.id);
       if (!canFinish.has(node.id)) issue('Из блока нет пути к итоговому результату.', node.id);
       if (cycleNodes.has(node.id)) issue('Обнаружен цикл без разрешённого обратного перехода.', node.id);
-      for (const edge of node.edges) {
+      for (const edge of routeEdges(node)) {
         if (edge.loopReason.trim() && nodes.has(edge.target) && !walk([edge.target], id => forward(id)).has(node.id)) {
           issue('Обоснование повтора задано на переходе, который не образует цикл.', node.id, 'warning');
         }
@@ -311,12 +379,13 @@
     if (raw?.format !== blockFormat || !raw.node || !token(raw.node.id)) throw new Error('Выберите JSON типового блока Playnarium.');
     const node = normalizeNode(raw.node);
     const role = normalizeRole(raw.customRole);
-    return { format: blockFormat, node: { ...node, edges: [] },
+    return { format: blockFormat, node: { ...node, edges: [], ...(node.type === 'wait' ? { waitFor: [] } : {}) },
       ...(role.id === node.role && role.label.trim() && !Object.hasOwn(roles, role.id) ? { customRole: role } : {}) };
   }
 
   const api = { format, blockFormat, kinds, roles, severity, disposition, materials, fieldTypes, maxNodes, maxItems, maxLinks, maxFields, maxTests, maxTestSteps, maxFieldValue,
-    text, id, safeUrl, coordinate, routeOffset, normalizeNode, normalizeTest, rolesFor, read, readBlock, newNode, fresh, key, isQuestion, matchingTransitions, transition, walk, validate };
+    text, id, safeUrl, coordinate, routeOffset, normalizeNode, normalizeTest, rolesFor, read, readBlock, newNode, fresh, key, isQuestion, matchingTransitions, transition,
+    walk, validate, isParallel, routeEdges, launches, taskLaunchers, waitModes, waitsSatisfied };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.Model = api;
 }());

@@ -1,3 +1,4 @@
+:root { --flow-accent: light-dark(#6d4089, #d0a6f1); }
 .graph-viewport { overflow: clip; cursor: grab; touch-action: none; user-select: none; }
 .graph-viewport.panning, .graph-viewport.panning button { cursor: grabbing; }
 .graph-canvas { transform-origin: top left; }
@@ -42,3 +43,5 @@
 .wire-hit:hover, .wire-hit:focus-visible { outline: none; stroke: #858fa46b; }
 .wire-label-hit { pointer-events: all; cursor: pointer; }
 .wire-label-hit:hover rect { stroke: var(--accent); }
+.wires .wire.task, .diagram-wires .wire.task { stroke: var(--flow-accent); }
+.wires .wire-label.task, .diagram-wires .wire-label.task { fill: var(--flow-accent); }

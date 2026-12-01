@@ -47,6 +47,12 @@ summary { cursor: pointer; font-weight: 650; }
 .run-history li { padding: 5px 2px; }
 .run-history li.current { color: var(--accent); }
 .run-history small { display: block; color: var(--muted); }
+.run-flow-list { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 10px; }
+.run-flow-list h2 { margin-top: 9px; font-size: 15px; }
+.run-flow-list ul, .run-wait ul { margin: 4px 0; padding-inline-start: 20px; }
+.run-flow-list button[aria-pressed=true] { color: var(--accent); }
+.run-wait { background: var(--shade); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; }
+.run-wait small { margin-inline-start: 8px; }
 .history-button { min-height: 0; border: 0; background: transparent; text-align: left; padding: 3px; }
 .run-card { display: grid; gap: 12px; padding: clamp(14px, 2.8vw, 26px); }
 .run-stage-meta { display: flex; justify-content: space-between; align-items: center; gap: 7px; color: var(--muted); font-weight: 650; font-size: 13px; }
@@ -102,6 +108,7 @@ legend { padding-inline: 4px; color: var(--muted); font-size: 13px; font-weight:
 .diagram-node.purple { --kind: light-dark(#7855ab, #c4a4ff); }
 .diagram-node.amber { --kind: light-dark(#aa6c27, #f4ca83); }
 .diagram-node.visited { background: light-dark(#ecf8f4, #20382f); }
+.diagram-node.in-progress { border-color: var(--flow-accent); }
 .diagram-node.current { border-color: var(--accent); background: light-dark(#d8f3ea, #214237); box-shadow: 0 0 0 2px light-dark(#12846c40, #7ce6c740); z-index: 1; }
 .diagram-node[aria-pressed=true]:not(.current) { border-color: var(--next); box-shadow: 0 0 0 2px light-dark(#255bbe30, #a5c4ff30); z-index: 1; }
 .diagram-node small { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
