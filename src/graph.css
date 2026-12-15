@@ -37,7 +37,8 @@
 .graph-context button:focus-visible { background: var(--raised, var(--shade)); color: var(--accent); outline-offset: -2px; }
 
 .wire-label rect { fill: var(--wire-label-bg); stroke: var(--wire-label-border); }
-.wire-label text { font: 600 12px system-ui, sans-serif; }
+/* Keep glyph advances independent of pixel rounding when the graph is zoomed. */
+.wire-label text { font: 600 12px system-ui, sans-serif; text-rendering: geometricPrecision; }
 .wire-hit { fill: none; stroke: transparent; stroke-width: 14; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer; }
 .wire-hit.parallel { stroke-width: 9; }
 .wire-hit:hover, .wire-hit:focus-visible { outline: none; stroke: #858fa46b; }
