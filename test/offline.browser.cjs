@@ -379,14 +379,10 @@ test('пустой запуск, восстановление черновика
   await editor.getByRole('button', { name: 'Переходы', exact: true }).click();
   await editor.getByRole('button', { name: 'Добавить переход', exact: true }).click();
   await editor.getByLabel('Цель перехода').selectOption({ label: 'Итог' });
-  await editor.waitForFunction(() => {
-    const draft = JSON.parse(localStorage.getItem('playnarium-editor:draft@1'));
-    return Boolean(draft?.nodes[0]?.edges[0]?.target);
-  });
-
   await editor.reload();
-  assert.equal(await nodes.count(), 0);
-  await editor.getByRole('button', { name: 'Восстановить черновик' }).click();
+  await nodes.first().waitFor();
+  assert.notEqual(await editor.getByLabel('Цель перехода').inputValue(), '');
+  await editor.getByRole('button', { name: 'Содержание', exact: true }).click();
   assert.equal(await nodes.count(), 2);
   assert.equal(await editor.getByLabel('Название блока').inputValue(), title);
 
@@ -984,4 +980,77 @@ test('при перетаскивании изгиба стрелка переп
   await run.goto(pathToFileURL(html).href);
   await run.getByRole('tab', { name: 'Схема', exact: true }).click();
   assert.deepEqual(await readEnds(run.locator('.wire-hit')), endpoints);
+});
+
+test('черновики переживают закрытие вкладки, конфликт правок и перезапуск браузера', { timeout: 45000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playnarium-profile-'));
+  const launch = () => browserType.launchPersistentContext(dir, { offline: true, ...(executablePath && { executablePath }) });
+  let context = await launch();
+  t.after(async () => {
+    await context.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const open = async () => {
+    const page = await context.newPage();
+    await page.goto(editorUrl);
+    await page.locator('.workspace').waitFor();
+    return page;
+  };
+  const saved = page => page.getByText('Сохранено в браузере', { exact: true }).waitFor();
+  const title = page => page.getByLabel('Название блока');
+  const first = await open();
+  await addBlock(first, 'Действие');
+  await title(first).fill('Исходный');
+  await first.getByLabel('Комментарий редактора').fill('Личная заметка');
+  await first.getByLabel('Увеличить масштаб').click();
+  await first.getByLabel('Инструкция', { exact: true }).fill('Последняя правка');
+  await first.close();
+  const a = await open();
+  assert.equal(await a.getByLabel('Инструкция', { exact: true }).inputValue(), 'Последняя правка');
+  assert.equal(await a.getByLabel('Комментарий редактора').inputValue(), 'Личная заметка');
+  assert.equal(await a.locator('#zoom-level').innerText(), '120%');
+  const b = await open();
+  await title(a).fill('Вариант А');
+  await saved(a);
+  await title(b).fill('Вариант Б');
+  await saved(b);
+  await b.getByText(/Ваши правки сохранены отдельной копией/).waitFor();
+  await a.reload();
+  assert.equal(await title(a).inputValue(), 'Вариант А');
+  await context.close();
+  context = await launch();
+  const c = await open();
+  assert.equal(await title(c).inputValue(), 'Вариант Б');
+  await c.getByRole('button', { name: 'Новый', exact: true }).click();
+  await saved(c);
+  await c.reload();
+  await c.getByText('Черновики', { exact: true }).click();
+  await c.locator('.draft-list').waitFor();
+  assert.equal(await c.locator('.draft-list .toolbar').count(), 3);
+  assert.equal(await c.locator('.graph-node').count(), 0);
+  await c.locator('.draft-list .toolbar').last().locator('button').first().click();
+  assert.equal(await title(c).inputValue(), 'Вариант А');
+});
+
+test('старый черновик переносится, аварийная копия восстанавливается после сбоя записи', { timeout: 30000 }, async t => {
+  const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  const legacy = Model.fresh('Прежний проект');
+  await page.goto(editorUrl);
+  await page.locator('.workspace').waitFor();
+  await page.evaluate(p => localStorage.setItem('playnarium-editor:draft@1', JSON.stringify(p)), legacy);
+  await page.reload();
+  await page.getByRole('heading', { name: legacy.title }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('playnarium-editor:draft@1')), null);
+  await page.evaluate(() => {
+    Drafts.write = async () => { throw new DOMException('Quota', 'QuotaExceededError'); };
+  });
+  await addBlock(page, 'Действие');
+  await page.getByLabel('Название блока').fill('Незавершённая запись');
+  await page.getByText('Хранение ограничено · сохраните JSON').waitFor();
+  await page.reload();
+  assert.equal(await page.getByLabel('Название блока').inputValue(), 'Незавершённая запись');
+  assert.equal(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith(Drafts.rescue))), false);
+  assert.equal(await page.evaluate(async () => (await Drafts.list()).length), 2);
 });

@@ -24,7 +24,7 @@ for (const entry of [...attack.entries, ...attack.mitigations, ...d3fend.entries
   const original = createHash('sha256').update(entry.name + '\0' + entry.description).digest('hex');
   if (original === digest) entry.ru = { name, description };
 }
-const app = [concat([...core, 'src/export.js', 'src/history.js', 'src/test-cases.js', 'src/editor-tests.js']),
+const app = [concat([...core, 'src/export.js', 'src/history.js', 'src/drafts.js', 'src/test-cases.js', 'src/editor-tests.js']),
   'globalThis.ATTACK_BUILTIN = ' + JSON.stringify(attack) + ';',
   'globalThis.D3FEND_BUILTIN = ' + JSON.stringify(d3fend) + ';',
   concat(['data/templates.js', 'src/editor.js'])].join('\n');

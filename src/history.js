@@ -21,6 +21,7 @@
       current = snapshot;
       previousGroup = group;
       while (past.length > 1 && (past.length > limit || bytes > budget)) bytes -= past.shift().length;
+      return true;
     }
 
     function undo() {
@@ -41,7 +42,7 @@
       return JSON.parse(current);
     }
 
-    return { record, undo, redo, endGroup: () => { previousGroup = null; },
+    return { record, undo, redo, get snapshot() { return current; }, endGroup: () => { previousGroup = null; },
       get canUndo() { return past.length > 0; }, get canRedo() { return future.length > 0; } };
   }
 
