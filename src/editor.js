@@ -22,6 +22,7 @@
   let meta = { key: Model.id() };
   let pending;
   let writing;
+  let inFlight;
   let lastView;
   let ready = false;
   let journalKey = Drafts.rescue + Model.id();
@@ -112,6 +113,7 @@
       storageAvailable = false;
       journal();
     }).finally(() => {
+      inFlight = null;
       writing = null;
       updateHeading();
     });
@@ -122,7 +124,9 @@
     do {
       const revision = pending;
       const viewState = state();
+      inFlight = revision;
       const saved = await Drafts.write(meta, viewState, revision && history.snapshot, revision);
+      inFlight = null;
       lastView = JSON.stringify(viewState);
       if (!saved) continue; // A stale tab may not replace another tab's viewport.
       if (saved.key !== meta.key) report('В другой вкладке изменили черновик. Ваши правки сохранены отдельной копией.');
@@ -141,7 +145,9 @@
   function journal() {
     if (!pending || journaled === pending) return;
     try {
-      localStorage.setItem(journalKey, JSON.stringify({ state: state(), snapshot: history.snapshot, revision: pending }));
+      // An earlier write can commit after hide but before the next page opens.
+      const base = { key: meta.key, revision: meta.revision, copy: meta.copy, inFlight };
+      localStorage.setItem(journalKey, JSON.stringify({ base, state: state(), snapshot: history.snapshot, revision: pending }));
       journaled = pending;
       Drafts.remember(pending);
     } catch {}

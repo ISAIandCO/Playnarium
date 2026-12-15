@@ -1002,6 +1002,9 @@ test('черновики переживают закрытие вкладки, �
   await addBlock(first, 'Действие');
   await title(first).fill('Исходный');
   await first.getByLabel('Комментарий редактора').fill('Личная заметка');
+  await saved(first);
+  // Hold the final write until the tab disappears, even on a fast local disk.
+  await first.evaluate(() => { Drafts.write = () => new Promise(() => {}); });
   await first.getByLabel('Увеличить масштаб').click();
   await first.getByLabel('Инструкция', { exact: true }).fill('Последняя правка');
   await first.close();
@@ -1035,7 +1038,8 @@ test('черновики переживают закрытие вкладки, �
 test('старый черновик переносится, аварийная копия восстанавливается после сбоя записи', { timeout: 30000 }, async t => {
   const browser = await browserType.launch({ ...(executablePath && { executablePath }) });
   t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const context = await browser.newContext({ offline: true });
+  const page = await context.newPage();
   const legacy = Model.fresh('Прежний проект');
   await page.goto(editorUrl);
   await page.locator('.workspace').waitFor();
@@ -1043,6 +1047,11 @@ test('старый черновик переносится, аварийная �
   await page.reload();
   await page.getByRole('heading', { name: legacy.title }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem('playnarium-editor:draft@1')), null);
+  // Recovery must fork if another tab has advanced the same draft.
+  const other = await context.newPage();
+  await other.goto(editorUrl);
+  await addBlock(other, 'Итог');
+  await other.getByText('Сохранено в браузере', { exact: true }).waitFor();
   await page.evaluate(() => {
     Drafts.write = async () => { throw new DOMException('Quota', 'QuotaExceededError'); };
   });
@@ -1052,5 +1061,8 @@ test('старый черновик переносится, аварийная �
   await page.reload();
   assert.equal(await page.getByLabel('Название блока').inputValue(), 'Незавершённая запись');
   assert.equal(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith(Drafts.rescue))), false);
-  assert.equal(await page.evaluate(async () => (await Drafts.list()).length), 2);
+  assert.deepEqual(await page.evaluate(async () => {
+    const rows = await Drafts.list();
+    return Promise.all(rows.map(async row => (await Drafts.read(row.key)).project.nodes[0].type));
+  }), ['action', 'end']);
 });

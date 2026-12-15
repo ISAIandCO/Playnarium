@@ -56,8 +56,12 @@
       tx.oncomplete = () => resolve(saved);
       request.onsuccess = () => {
         const current = request.result;
-        if (current && current.revision === revision) return;
-        const conflict = current?.revision !== base.revision;
+        if (current && current.revision === revision) {
+          saved = current;
+          return;
+        }
+        const sameWriter = current && current.revision === base.inFlight;
+        const conflict = current?.revision !== base.revision && !sameWriter;
         if (conflict && !snapshot) return;
         const key = conflict ? Model.id() : base.key;
         saved = { ...state, key, revision: snapshot ? revision : base.revision,
@@ -97,10 +101,10 @@
       try {
         const raw = localStorage.getItem(key);
         if (!raw) continue;
-        const { state, snapshot, revision } = JSON.parse(raw);
+        const { base, state, snapshot, revision } = JSON.parse(raw);
         if (!rows.some(row => row.revision === revision)) {
           const project = Model.read(JSON.parse(snapshot));
-          await write({ key: revision, copy: true }, { ...state, title: project.title }, snapshot, revision);
+          await write(base || { key: revision, copy: true }, { ...state, title: project.title }, snapshot, revision);
           rows = await list();
         }
         if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
