@@ -37,7 +37,7 @@
 
   const clampZoom = value => Math.max(.25, Math.min(1.5, value));
 
-  function camera(viewport, canvas, scale, position = { x: 0, y: 0, zoom: 1 }, gridSize) {
+  function camera(viewport, canvas, scale, position = { x: 0, y: 0, zoom: 1 }, gridSize, onMove) {
     let drag = null;
 
     function draw() {
@@ -51,6 +51,7 @@
       }
       const label = Math.round(zoom * 100) + '%';
       if (scale.textContent !== label) scale.textContent = label;
+      onMove?.();
     }
 
     function worldAt(x, y) {

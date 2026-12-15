@@ -1,4 +1,4 @@
-(function () {
+(async function () {
   'use strict';
   const { el, replace, button, field, link, json, download, pick, attackEntry, attackState, mitreLanguage, mitreText, severityField } = UI;
   const app = document.querySelector('#app');
@@ -19,7 +19,14 @@
   let p = Model.fresh();
   let history = EditorHistory.create(p);
   const panels = { blocks: true, properties: true };
-  let savedDraft = null;
+  let meta = { key: Model.id() };
+  let pending;
+  let writing;
+  let inFlight;
+  let lastView;
+  let ready = false;
+  let journalKey = Drafts.rescue + Model.id();
+  let journaled;
   let selected = '';
   let view = 'editor';
   let pane = 'details';
@@ -64,13 +71,6 @@
     }
   } catch {}
   try { snapToGrid = localStorage.getItem(gridKey) === 'true'; } catch {}
-  try {
-    const saved = localStorage.getItem(draftKey);
-    if (saved) savedDraft = Model.read(JSON.parse(saved));
-  } catch {
-    storageAvailable = false;
-  }
-
   function report(text, error = false) {
     window.clearTimeout(flashTimer);
     flash.textContent = text;
@@ -88,40 +88,136 @@
     return { ...source, entries: source.entries.map(localize), mitigations: source.mitigations.map(localize) };
   }
 
-  function autoSave() {
-    clearTimeout(saveTimer);
-    saveTimer = undefined;
-    try {
-      const snapshot = Model.read(p);
-      localStorage.setItem(draftKey, JSON.stringify(snapshot));
-      savedDraft = snapshot;
-      storageAvailable = true;
-    } catch {
-      storageAvailable = false;
-    }
-    updateHeading();
+  function state() {
+    return { title: p.title, selected, pane, search, showIssues, panels: { ...panels }, snapToGrid,
+      position: { ...graphPosition }, branch: branch && { source: branch.source,
+        index: nodeById(branch.source)?.edges.indexOf(branch.edge) ?? -1 } };
   }
 
-  addEventListener('pagehide', () => {
-    if (saveTimer) autoSave();
-  });
+  function scheduleView() {
+    if (!ready || saveTimer) return;
+    saveTimer = setTimeout(flush, 150);
+  }
+
+  function queueProject() {
+    pending = Model.id();
+    queueMicrotask(flush);
+  }
+
+  function flush() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (writing) return writing;
+    if (!pending && (!meta.revision || JSON.stringify(state()) === lastView)) return;
+    writing = drain().catch(() => {
+      storageAvailable = false;
+      journal();
+    }).finally(() => {
+      inFlight = null;
+      writing = null;
+      updateHeading();
+    });
+    return writing;
+  }
+
+  async function drain() {
+    do {
+      const revision = pending;
+      const viewState = state();
+      inFlight = revision;
+      const saved = await Drafts.write(meta, viewState, revision && history.snapshot, revision);
+      inFlight = null;
+      lastView = JSON.stringify(viewState);
+      if (!saved) continue; // A stale tab may not replace another tab's viewport.
+      if (saved.key !== meta.key) report('В другой вкладке изменили черновик. Ваши правки сохранены отдельной копией.');
+      meta = saved;
+      if (!journaled || pending === revision) Drafts.remember(meta.key);
+      storageAvailable = true;
+      if (revision === pending) {
+        pending = null;
+        if (journaled) {
+          try { localStorage.removeItem(journalKey); journaled = false; } catch {}
+        }
+      }
+    } while (pending || lastView !== JSON.stringify(state()));
+  }
+
+  function journal() {
+    if (!pending || journaled === pending) return;
+    try {
+      // An earlier write can commit after hide but before the next page opens.
+      const base = { key: meta.key, revision: meta.revision, copy: meta.copy, inFlight };
+      localStorage.setItem(journalKey, JSON.stringify({ base, state: state(), snapshot: history.snapshot, revision: pending }));
+      journaled = pending;
+      Drafts.remember(pending);
+    } catch {}
+  }
+
+  function hide() {
+    if (!ready) return;
+    flush();
+    journal();
+  }
+  addEventListener('pagehide', hide);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hide(); });
+
+  function applyDraft({ project, meta: saved }) {
+    p = project;
+    meta = saved;
+    history = EditorHistory.create(p);
+    selected = nodeById(saved.selected) ? saved.selected : p.start;
+    pane = saved.pane || 'details';
+    search = saved.search || '';
+    showIssues = Boolean(saved.showIssues);
+    if (saved.panels) Object.assign(panels, saved.panels);
+    if (saved.snapToGrid !== undefined) snapToGrid = saved.snapToGrid;
+    Object.assign(graphPosition, saved.position);
+    const focus = saved.branch;
+    branch = focus && { source: focus.source, edge: nodeById(focus.source)?.edges[focus.index] };
+    Drafts.remember(meta.key);
+    lastView = JSON.stringify(state());
+  }
+
+  async function drafts() {
+    try {
+      const rows = await Drafts.list();
+      const content = el('div', { class: 'draft-list' });
+      if (!rows.length) content.append('Сохранённых черновиков пока нет.');
+      for (const row of rows) {
+        const current = row.key === meta.key && row.revision === meta.revision;
+        const label = (row.title || 'Без названия') + (row.copy ? ' · Копия' : '') + ' · ' +
+          new Date(row.updated).toLocaleString('ru') + ' · ' + row.key.slice(0, 6);
+        content.append(el('div', { class: 'toolbar' },
+          button(label + (current ? ' · Открыт' : ''), async () => {
+            try {
+              const draft = await Drafts.read(row.key);
+              if (await openProject(draft.project, draft)) dialog.close();
+            } catch (error) { report(error.message, true); }
+          }, { disabled: current }),
+          !current && button('Удалить', async () => {
+            if (!confirm('Удалить черновик «' + label + '» из браузера?')) return;
+            try { await Drafts.remove(row); await drafts(); }
+            catch (error) { dialog.close(); report(error.message, true); }
+          }, { class: 'danger' })));
+      }
+      modal('Черновики в этом браузере', content);
+    } catch { report('Список черновиков недоступен. Сохраните JSON.', true); }
+  }
 
   function markChanged() {
     changes = true;
+    queueProject();
     updateHeading();
     if (showIssues) {
       cancelAnimationFrame(issueFrame);
       issueFrame = requestAnimationFrame(drawIssues);
     }
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(autoSave, 220);
   }
 
   function changed({ redraw = false } = {}) {
     const active = document.activeElement;
     const typing = active?.matches('textarea, input:not([type=checkbox], [type=radio], [type=file])');
-    history.record(p, typing ? active : null);
-    markChanged();
+    if (history.record(p, typing ? active : null)) markChanged();
     if (redraw) {
       renderGraph();
       renderList();
@@ -142,12 +238,17 @@
     renderInspector();
   }
 
-  function openProject(next, ask = true) {
-    if (ask && changes && !confirm('Текущий сценарий изменён. Сохраните JSON, если хотите сохранить копию. Заменить сценарий?')) return;
+  async function openProject(next, draft = null) {
+    if (changes && !confirm('Сменить плейбук? Текущий останется в списке черновиков.')) return;
     routeDrag?.(false);
-    if (saveTimer) autoSave();
+    document.body.inert = true;
+    try { await flush(); } finally { document.body.inert = false; }
+    if (pending && !confirm('Не удалось сохранить черновик. Продолжить без сохранения?')) return;
+    if (pending) journalKey = Drafts.rescue + Model.id();
+    pending = null;
+    meta = { key: Model.id() };
     p = next;
-    history = EditorHistory.create(p);
+    if (!draft) history = EditorHistory.create(p);
     editedEdge = null;
     branch = null;
     search = '';
@@ -157,6 +258,12 @@
     connectFrom = '';
     Object.assign(graphPosition, { x: 0, y: 0, zoom: 1 });
     showIssues = false;
+    if (draft) {
+      applyDraft(draft);
+      meta.activate = true;
+      lastView = null;
+      flush();
+    } else queueProject();
     switchView('editor');
     return true;
   }
@@ -164,7 +271,7 @@
   async function openFile() {
     try {
       const text = await pick('.json,.html,.htm,application/json,text/html', 24 * 1024 * 1024);
-      if (text !== null && openProject(ExportPlaybook.importProject(text))) report('Плейбук открыт для редактирования.');
+      if (text !== null && await openProject(ExportPlaybook.importProject(text))) report('Плейбук открыт для редактирования.');
     } catch (error) { report(error.message, true); }
   }
 
@@ -217,10 +324,10 @@
   function updateHeading() {
     if (!heading) return;
     heading.title.textContent = p.title || 'Без названия';
-    heading.restore.hidden = !savedDraft || savedDraft.id === p.id;
     heading.undo.disabled = !history.canUndo;
     heading.redo.disabled = !history.canRedo;
-    heading.draft.textContent = storageAvailable ? (changes ? 'Изменён · сохранение в браузере' : 'Локальный проект') : 'Хранение ограничено · сохраните JSON';
+    heading.draft.textContent = !storageAvailable ? 'Хранение ограничено · сохраните JSON'
+      : pending ? 'Сохранение…' : meta.revision ? 'Сохранено в браузере' : 'Локальный проект';
   }
 
   function options(items, value, update, attrs = {}) {
@@ -306,6 +413,7 @@
   }
 
   function renderList() {
+    scheduleView();
     if (!nodeResults) return;
     const normalize = value => value.toLowerCase().replaceAll('ё', 'е');
     const terms = normalize(search).trim().split(/\s+/).filter(Boolean);
@@ -337,6 +445,7 @@
   }
 
   function renderGraph() {
+    scheduleView();
     if (!canvas) return;
     const layer = Graph.svg('svg', { class: 'wires' });
     canvas.replaceChildren(layer);
@@ -650,6 +759,10 @@
       }, { 'aria-label': 'Тип блока' })),
       field('Исполнитель', options(roles, node.role, value => { node.role = value; changed({ redraw: true }); }, { 'aria-label': 'Исполнитель' })),
       area('Инструкция', node.instructions, value => { node.instructions = value; changed(); }, 5),
+      area('Комментарий редактора (только в черновике)', node.editorComment || '', value => {
+        node.editorComment = value;
+        changed();
+      }, 2),
       node.type === 'task' && el('p', { class: 'muted' }, 'Работа выполняется отдельно. Аналитик подтверждает её выполнение в блоке «Ожидание задач».'),
       node.type !== 'task' && area('Критерии решения', node.criteria, value => { node.criteria = value; changed(); }, 3),
       node.type !== 'task' && (node.type === 'end' ? el('div', { class: 'split-fields' },
@@ -770,6 +883,7 @@
   }
 
   function renderInspector() {
+    scheduleView();
     if (!inspector) return;
     const node = nodeById(selected);
     if (!node) {
@@ -793,6 +907,7 @@
   }
 
   function drawIssues() {
+    scheduleView();
     const panel = document.querySelector('#validation-panel');
     if (!panel) return;
     panel.hidden = !showIssues;
@@ -833,6 +948,7 @@
   }
 
   function syncPanels() {
+    scheduleView();
     if (!workspace) return;
     nodeList.hidden = !panels.blocks;
     inspector.hidden = !panels.properties;
@@ -849,6 +965,7 @@
   }
 
   function toggleGrid(button, viewport) {
+    scheduleView();
     snapToGrid = !snapToGrid;
     button.setAttribute('aria-pressed', String(snapToGrid));
     viewport.classList.toggle('snap-grid', snapToGrid);
@@ -863,7 +980,7 @@
         blocks: button('Панель блоков', () => setPanel('blocks', !panels.blocks), { 'aria-controls': 'block-panel' }),
         properties: button('Панель свойств', () => setPanel('properties', !panels.properties), { 'aria-controls': 'inspector-panel' })
       },
-      restore: button('Восстановить черновик', () => { if (savedDraft) openProject(Model.read(savedDraft)); }, { hidden: true }) };
+      restore: button('Черновики', drafts) };
     nodeCount = el('span');
     nodeResults = el('div', { class: 'step-list-results' });
     nodeList = el('section', { id: 'block-panel', class: 'step-list', 'aria-label': 'Блоки плейбука' },
@@ -876,7 +993,7 @@
     const graphScroller = el('div', { class: 'graph-scroll graph-viewport' + (snapToGrid ? ' snap-grid' : ''), tabindex: '0', role: 'region', 'aria-label': 'Схема сценария' },
       canvas, el('p', { class: 'graph-empty' }, 'Добавьте первый блок через «+ Блок» или откройте шаблон.'));
     const scale = el('span', { id: 'zoom-level' });
-    camera = Graph.camera(graphScroller, canvas, scale, graphPosition, gridSize);
+    camera = Graph.camera(graphScroller, canvas, scale, graphPosition, gridSize, scheduleView);
     const grid = button('Привязка к сетке', () => toggleGrid(grid, graphScroller), {
       class: 'grid-toggle', 'aria-pressed': String(snapToGrid), title: 'Привязка блоков к сетке с шагом ' + gridSize
     });
@@ -1113,6 +1230,27 @@
     replay(key === 'y' || event.shiftKey ? 'redo' : 'undo');
   });
 
+  document.body.inert = true;
+  try {
+    const draft = await Drafts.restore(report);
+    if (draft) applyDraft(draft);
+    else {
+      const old = localStorage.getItem(draftKey);
+      if (old) {
+        p = Model.read(JSON.parse(old));
+        history = EditorHistory.create(p);
+        selected = p.start;
+        pending = Model.id();
+        await flush();
+        if (!pending) localStorage.removeItem(draftKey);
+      }
+    }
+  } catch {
+    storageAvailable = false;
+    report('Не удалось восстановить черновик. Проверьте доступ к хранилищу браузера.', true);
+  }
+  document.body.inert = false;
+  ready = true;
   document.querySelector('.logo').addEventListener('click', event => { event.preventDefault(); switchView('editor'); });
   document.querySelectorAll('[data-view]').forEach(item => item.addEventListener('click', () => switchView(item.dataset.view)));
   document.querySelector('#import').addEventListener('click', openFile);
